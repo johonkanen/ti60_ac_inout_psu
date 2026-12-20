@@ -15,6 +15,61 @@ hybrid is the likely end result, but each scheme is measured on its own first.
 
 Status: plan only. Nothing here is built yet, except `fpga/pin_id` (below).
 
+## Read first: working in this worktree
+
+- **Where.** This worktree (`~/dev/ti60_ac_psu/hrpwm`, branch `hrpwm`) belongs to the repository
+  `ti60_ac_inout_psu` (github johonkanen/ti60_ac_inout_psu), whose main checkout is
+  `~/dev/ti60_ac_psu/ti60_ac_inout_psu` (branch `main`, don't work there). The west workspace is
+  `~/dev/ti60_ac_psu` (zephyr/ and modules/ beside the checkouts); `west` finds it from here.
+  `~/dev/ti60_ac_psu/ti60_ac_psu` is an old checkout from before the rename: ignore it.
+- **Safety.** Test images toggle the PSU's gate drive, relay and SDM clock pins. That is safe
+  only while the control board is **out of the baseboard** (it was on 2026-12-20). If it might be
+  back in the baseboard, ask the user before loading any test image. With the board in the
+  baseboard JTAG is not safe either; there is no JTAG cable on the board now anyway, so every
+  image goes over the network.
+- **Efinity 2026.2** (`~/efinity/2026.2/bin/setup.sh`); 2026.1 is gone. `fpga/pin_id/build.sh`
+  defaults to 2026.2; the older build scripts (tsemac_soc, board_test, ...) still default to
+  2026.1: run them with `EFINITY_SETUP=$HOME/efinity/2026.2/bin/setup.sh` (or update their
+  default on this branch). The tsemac_soc images on the board were built with 2026.1; images from
+  2026.2 load fine as the application image (pin_id did).
+- **Python.** A shell that sourced Efinity's setup.sh has `PYTHONHOME`/`PYTHONPATH` set for
+  Efinity's own Python, which breaks every other interpreter. Run Efinity scripts with that
+  environment, and everything else with it unset (`env -u PYTHONHOME -u PYTHONPATH ...`):
+  the scope's venv `~/waveforms_setup_for_claude/venv/bin/python -I`, VUnit
+  (`python3 vunit_run.py` from the repository root), and Zephyr (`source firmware/env.sh`).
+- **Not in this worktree yet** (git ignores build outputs):
+  - `fpga/tsemac_soc/ip/`: generate with `fpga/tsemac_soc/build.sh ips` (Java: the build
+    script sets `JAVA_HOME=~/.local/opt/temurin17-jre`).
+  - `fpga/tsemac_soc/images/`: `golden.hex` is needed by `fpga/pin_id/make_update.py`, and
+    `application_update.bin` is the image that restores the board. Until this worktree builds
+    its own, use the main checkout's (`../ti60_ac_inout_psu/fpga/tsemac_soc/images/`), which
+    match the board (application image 1011847 bytes, CRC-32 8a615334, sequence 90 on
+    2026-12-20); copying that folder here is simplest.
+  - `firmware/.venv`: symlink the main checkout's (`ln -s ../../ti60_ac_inout_psu/firmware/.venv
+    firmware/.venv`) or run `setup.sh`.
+- **The board on the network.** Zephyr at `192.168.20.11` (the PC's adapter "Ethernet 3",
+  192.168.20.25; WSL reaches it through Windows NAT). `curl http://192.168.20.11/update` shows
+  the running slot, the FPGA role (golden/application), and the application image's
+  tried/confirmed/failed flags. An image is uploaded with
+
+      curl -sS --max-time 120 -H 'Expect:' -H 'Content-Type: application/octet-stream' \
+          --data-binary @<file> http://192.168.20.11/update
+
+  (`firmware/fpga/ti60_evm_eth/update.sh <file> 192.168.20.11` does the same and waits). The board
+  takes only files with the "TI60FPGA" header naming "Ti60F225 tsemac_soc" (see
+  `fpga/pin_id/make_update.py`). After an image without the network (pin_id, a test design),
+  wait for the golden image to come back (pin_id: 66 s), then upload
+  `application_update.bin` again and check it reports `"confirmed":true` (about 10 s after its
+  first request). An application image with the network confirms itself; a broken one reloads
+  golden after 120 s by its own fallback timer.
+- **The PHY sometimes stops** (PEF7071, MDIO reads 0xffff, no link): a hardware fault. If the
+  board does not come back on the network, ask the user to unplug and replug the Ethernet
+  cable before suspecting the image.
+- **Scope**: the `adp3450-scope` skill. The ADP3450 must be attached to WSL (`usbipd.exe list`,
+  then `usbipd.exe attach --wsl --busid <id>`; it was shared already, no admin needed).
+- **Commits** end with the session's attribution lines, as the existing history does. Push only
+  when the user asks.
+
 ## What is known already
 
 - **Probe pins** (fpga/pin_id, 2026-12-20, the board out of the baseboard). The four probes sit
