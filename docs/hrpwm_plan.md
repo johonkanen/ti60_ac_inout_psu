@@ -1,0 +1,219 @@
+# High-resolution PWM: plan
+
+Goal: find how finely the Ti60F225 can place both edges of a symmetric (center-aligned) PWM,
+with three ways of getting below one clock period, and measure what each one actually
+achieves on the board with the ADP3450 scope:
+
+| Scheme | Fine step comes from | Expected step (to be measured) |
+|---|---|---|
+| A. Max clock + DDIO | the highest clock the PWM logic and the IO registers close timing at, both clock edges through the HSIO DDIO output register | half the clock period, ~1 ns at 500 MHz |
+| B. Serializer | the HSIO output serializer (`OUT_REG = SERIAL`) fed by a fast and a slow clock from one PLL | one serial bit, below 1 ns |
+| C. Tapped delay line | a hand-placed chain of carry or LUT cells (`.placeloc`), one tap selected per edge | tens of ps per tap, varies with process, voltage and temperature |
+
+The schemes stack: A or B gives the coarse step and C covers one coarse step in fine taps. A
+hybrid is the likely end result, but each scheme is measured on its own first.
+
+Status: plan only. Nothing here is built yet, except `fpga/pin_id` (below).
+
+## What is known already
+
+- **Probe pins** (fpga/pin_id, 2026-12-20, the board out of the baseboard). The four probes sit
+  on the right-hand header:
+
+  | Scope | Pin | Ball | Kind | In the PSU design |
+  |---|---|---|---|---|
+  | CH1 | GPIOR_24 | N13 | HVIO | unused |
+  | CH2 | GPIOR_N_13 | F15 | HSIO | `lcd_sck` |
+  | CH3 | GPIOR_P_16 | E15 | HSIO | `lcd_led` |
+  | CH4 | GPIOR_P_18 | D15 | HSIO | `touch_clk` |
+
+  The captures assumed x10 probes (`--ch N:10`); the user has not confirmed that, so ask
+  before trusting absolute voltages (timing does not depend on it). The scope is driven with
+  the user-level `adp3450-scope` skill (`scope.py` for captures, `edges.py` for interpolated
+  edge times and delays against a reference channel).
+
+  The three HSIO pins swing to 3.4 V, although every design so far sets them as 1.8 V
+  LVCMOS: their bank runs at 3.3 V. The test designs set the bank and IO standard to 3.3 V,
+  so the timing model and the drive strength options are the real ones.
+- **Loading without JTAG.** A test design goes to the board as the application image over the
+  network (`/update`). It has no CPU or network itself, so it carries a fallback timer: after
+  N seconds it reloads the golden image, which comes back on the network and stays (the image
+  was tried and never confirmed). Then `tsemac_soc/images/application_update.bin` is uploaded
+  again. `fpga/pin_id` does all of this (`make_update.py`, 60 s timer). Round trip about 70 s.
+- **Efinity 2026.2 facts** that the schemes rely on:
+  - HSIO single-ended outputs offer `REG`, `DDIO_RESYNC` and `SERIAL` registers. The design
+    check, not the property setter, decides which pin and IO standard really allow them:
+    check with a build.
+  - `OUTDELAY` is a static output delay, 0..15 steps single-ended (0..63 differential). It
+    cannot modulate, but it trims skew between pins and gives a known small delay step to
+    test the measurement with.
+  - `.placeloc` files fix primitives (EFX_LUT4, EFX_ADD, EFX_FF) to exact x, y, sub-block
+    locations; `dump_placeloc = on` in `efx_pnr_settings.ini` writes the placer's own choice
+    as a starting point. `Efx.CompArts` (post-place and post-route hooks) reads placements
+    and timing paths from a script: use it to check that the delay line was placed and
+    routed as meant, on every build.
+  - With a local-feedback PLL, CLKOUT0 = Fin x M / N and M = 5 is rejected; the 125 MHz
+    setup is M 4, N 1, O 2, CLKOUT0 /10 (200 MHz, feedback), CLKOUT1 /16.
+
+## The PWM in every scheme
+
+Symmetric PWM, both edges modulated: the carrier counts up and down over the period, the
+duty D sets a rising edge at C - D/2 and a falling edge at C + D/2 around the period center C.
+Both edge times are computed in fine units (the scheme's step) and split into a coarse part
+(the clock count where the edge falls) and a fine part (the DDIO half, the serial bit or the
+delay tap). The rising and falling edges are rounded independently, so an odd fine duty
+moves only one of them; the center stays fixed to within half a step.
+
+One VHDL entity per scheme with the same interface (period, duty in fine units, a
+"period start" strobe, the output) so a test design and later the PSU modulators can swap
+them. Each gets a VUnit testbench that checks the edge times against the requested duty for
+every fine code: the DDIO and serializer ones fully in simulation, the delay line only for its
+coarse timing and tap selection (its delays exist only on silicon).
+
+## Measuring with the scope
+
+The ADP3450 samples at 100 MS/s with four channels (125 MS/s requested gave 100) and its
+analog bandwidth makes the edges a few ns long. That is far too coarse to see a 100 ps step
+directly, but the edge time can be found much more finely than one sample:
+
+1. **Edge time against a reference edge.** One HSIO pin of the test design outputs a fixed,
+   unmodulated edge every period from the same clock and the same kind of output register
+   (the reference). Each edge's crossing time is interpolated (linear between the two
+   samples around the 50 % level, or a fit over the edge), on the PWM pin and on the
+   reference, and the difference is taken. Both channels are sampled together, so the
+   scope's own timebase drops out. Averaged over N edges the noise falls as 1/sqrt(N): from
+   about 100 ps for one edge to the 10 ps range over thousands.
+2. **The PWM period must not be a simple fraction of the scope's 10 ns sample period.**
+   Otherwise the edges land at the same sample phase every time, and the interpolation error
+   (which depends on that phase) does not average out. FPGA and scope run from separate
+   crystals, but a period like exactly 5 us would still stay near one phase for long
+   stretches. Pick periods such as 5.0037 us, so the edges walk across the sample period.
+3. **Mean value as a cross-check of linearity.** The average of the PWM pin's voltage is
+   duty x VCCIO; the ratio to the average of a 50 % reference pin in the same bank cancels the
+   supply. One fine step at 200 kHz is about 2e-5 of the period: averaged over millions of
+   samples this resolves single steps of 100 ps and more without any timing at all, and
+   checks the edge method's INL.
+4. **Calibrating the measurement itself first** (phase 0): both probes on one pin gives the
+   channel-to-channel skew; a known 1-clock and a known DDIO half-period shift must read
+   back as 8.000 / 2.000 ns (or whatever the clock is); `OUTDELAY` steps give a small known-ish
+   delay to see the method's floor. Short ground springs on the x10 probes, not the long
+   ground leads.
+
+Per scheme and per fine code the script records: the rising and falling edge times relative
+to the reference (mean, std), from which come the step size, DNL, INL, monotonicity,
+edge jitter, the center position (symmetry) and the minimum and maximum duty. Plots in the
+skill's dark style, data as `.npz`/CSV beside them.
+
+The measurement script goes in `fpga/hrpwm/scripts/measure.py` and uses the WaveForms SDK
+directly (many captures per code, no PNG per capture), sharing the conventions of the
+adp3450-scope skill.
+
+## The test harness
+
+**Recommended: the HRPWM blocks inside the application image, set from the network.** The
+blocks sit on the register bus of `tsemac_soc` at a free address range; the firmware gets a
+small register read/write command (WebSocket or HTTP, limited to that range). The
+measurement script then sets a duty, captures, and steps to the next code, so a full sweep
+of every fine code with thousands of edges each runs unattended. The images are built and
+loaded as today (`build.sh`, `/update`), the fallback timer catches a broken one, and the
+result sits where the PSU modulators will use it. Cost: one firmware command, about 2 min of
+build per image, and the LCD pins on the header are taken over by the PWM in these builds
+(fine while the board is out of the baseboard; not for `main` as is).
+
+Alternative: standalone test designs like `pin_id` that sweep the codes on their own and mark
+each code step on a pin. No firmware, quicker builds, no SoC switching noise in the
+measurement, but the script has to follow a sweep it does not control, and each run lasts
+only until the fallback timer.
+
+Pins for the measurements, with the probes where they are now:
+
+| Scope | Pin | Use |
+|---|---|---|
+| CH1 | GPIOR_24 (HVIO) | trigger: a pulse at each period start, or at each code step |
+| CH2 | GPIOR_N_13 (HSIO) | reference edge, unmodulated |
+| CH3 | GPIOR_P_16 (HSIO) | PWM output of the scheme under test |
+| CH4 | GPIOR_P_18 (HSIO) | second PWM output (another scheme, or the same one on another pin for pin-to-pin spread) |
+
+## Phases
+
+### 0. Ground work
+
+- Bank voltage: set the right-hand HSIO bank to 3.3 V, build, and confirm the design check
+  allows `DDIO_RESYNC` and `SERIAL` at 3.3 V LVCMOS on the three HSIO probe pins. If SERIAL is
+  not allowed there, find out where it is (another bank at 1.8 V) and move a probe.
+- PLLs: find which of the Ti60's PLLs `tsemac_soc` leaves free, and where they can take
+  their reference from (the 50 MHz pin, or a core clock), for the fast clocks of A and B.
+- Firmware register command and the harness block on the bus (or the standalone sweep,
+  depending on the decision below).
+- Measurement script, and its calibration: probe skew, known clock and DDIO shifts,
+  `OUTDELAY` steps. Exit: a known 2 ns shift reads back within +-20 ps, and repeat
+  measurements of one code agree within +-10 ps.
+
+### 1. Maximum clock + DDIO (scheme A)
+
+- PWM counter and edge comparators in the fast domain; the two DDIO bits per clock come from
+  the fine bit of each edge time. Keep the fast domain small (counter, two compares, the DDIO
+  bits) and feed it duty values from the 125 MHz domain through a period-start handover, so
+  only this small part has to run fast.
+- Raise the PLL clock until timing no longer closes (C4 timing model), and also note where
+  the IO register's own limit is. Take the highest closing clock. Also try one step above it
+  on the board, to see how it fails (marked as out of spec, not for use).
+- Measure: step = half the clock period, DNL/INL, jitter, the rise/fall difference of DDIO's
+  two halves (duty distortion between the hi and lo halves shows as a DNL pattern of every
+  other code).
+
+### 2. Serializer (scheme B)
+
+- `OUT_REG = SERIAL` with `OUTFASTCLK_PIN` from the same PLL as the slow clock, with the
+  serializer's width and fast clock maximum from the design check and the datasheet. The
+  word per slow clock is a thermometer pattern from each edge's fine part.
+- Measure as in A: step = one serial bit; check for a pattern repeating every word (the
+  serializer's bit-to-bit spacing is not perfectly even) and for the word boundary.
+
+### 3. Tapped delay line (scheme C)
+
+- A chain of EFX_ADD carry cells (the fastest, most regular path) or EFX_LUT4 cells, placed
+  in one column with a generated `.placeloc`, as long as one coarse step plus margin. The
+  coarse edge (from A's register) enters the chain; a tap multiplexer picks the tap; the
+  selected edge goes to the pin through the output in BYPASS (no register after the fine
+  delay). Both edges modulated: one line for the rising edge, one for the falling edge,
+  combined so neither glitches (the output set by the delayed rise and cleared by the delayed
+  fall), and the tap selects change only while their edge is not in the line.
+- Check every build with an `Efx.CompArts` post-route hook: the chain cells where the
+  `.placeloc` put them, and the routed delay per tap from the timing model (expected step and
+  how even it is), failing the build if the placement moved.
+- The tap delays drift with temperature and voltage. Measure: the step per tap, DNL (the
+  mux paths differ), the span of the line against one coarse step, and the drift over a few
+  minutes and with the board warmed. Then decide the calibration: a lookup table from the
+  scope sweep alone, or an on-chip measurement of the line (a second chain sampled by
+  registers as a time-to-digital converter, measuring how many taps one clock period is) that
+  tracks the drift while it runs.
+
+### 4. Hybrid and comparison
+
+- The best coarse scheme (A or B) with the delay line covering one of its steps.
+- One table across all schemes: step, DNL/INL, jitter, symmetry, minimum and maximum duty,
+  logic used, clock, and what calibration it needs. Written into this document with the
+  plots, and the decision on what the PSU modulators use.
+
+## Decisions for the user
+
+1. **Harness:** application image with a network register command (recommended), or
+   standalone self-sweeping test designs?
+2. **PWM frequency** for the measurements: the PSU's switching frequencies, or a fixed test
+   frequency (around 200 kHz, chosen off any simple fraction of 10 ns)?
+3. **Accuracy target:** what step and INL would make the result useful for the PSU (for
+   example 100 ps step, INL within +-1 step)? It decides how far the delay line and its
+   calibration need to go.
+
+## Risks
+
+- The scope may not reach the 10 ps range even with averaging: the ADP3450's interpolation
+  error and probe noise set a floor, found in phase 0. Below that floor only the mean value
+  method resolves steps, and it says nothing about jitter.
+- SoC and Ethernet switching in the application image add jitter and supply noise to the PWM
+  pins. The standalone harness shows how much, if it matters.
+- A hand-placed line is sensitive to routing: the router can take different paths between
+  builds. The post-route hook has to catch that, not the scope.
+- Running above the timing-closed clock (only as a test of the margin) gives results that
+  do not hold over temperature or across boards.
