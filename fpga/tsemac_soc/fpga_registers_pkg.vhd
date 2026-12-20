@@ -25,6 +25,8 @@
 --   1335..1339       5      version, HyperRAM status    tsemac_soc/tsemac_soc_top.vhd
 --   1340..1343       4      supply sequencer            tsemac_soc/supply_sequencer.vhd
 --   1360..1371      12      LCD buttons 1 and 2         source/lcd/lcd_display.vhd
+--   1400..1463      64      high-resolution PWM tests   source/hrpwm/hrpwm_harness.vhd
+--                           (hrpwm branch; the firmware's /reg reaches only this block)
 --
 -- The firmware has the same numbers (firmware/apps/scope/src/capture_hw.c, the scope's base in
 -- the board's device tree).
@@ -56,6 +58,7 @@ package fpga_registers_pkg is
     constant version_registers          : register_block := (1335, 5);
     constant sequencer_registers        : register_block := (1340, 4);
     constant lcd_button_registers       : register_block := (1360, 12);
+    constant hrpwm_registers            : register_block := (1400, 64);
 
     -- the version block's: the image's commit, the HyperRAM controller's calibration status, its
     -- read timeouts, its debug word (low half, high half)
@@ -70,7 +73,7 @@ package fpga_registers_pkg is
         dhb_control_registers, dhb_protection_registers, output_bridge_registers,
         observer_registers, output_control_registers, waveform_registers, input_boost_registers,
         lcd_registers, touch_registers, version_registers, sequencer_registers,
-        lcd_button_registers);
+        lcd_button_registers, hrpwm_registers);
 
     -- the blocks' names, in all_register_blocks' order, for messages
     function register_block_name(index : natural) return string;
@@ -102,6 +105,7 @@ package body fpga_registers_pkg is
             when 17 => return "version";
             when 18 => return "supply sequencer";
             when 19 => return "LCD buttons";
+            when 20 => return "high-resolution PWM";
             when others => return "block " & integer'image(index);
         end case;
     end function;

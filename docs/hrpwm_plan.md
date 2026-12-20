@@ -13,7 +13,9 @@ achieves on the board with the ADP3450 scope:
 The schemes stack: A or B gives the coarse step and C covers one coarse step in fine taps. A
 hybrid is the likely end result, but each scheme is measured on its own first.
 
-Status: plan only. Nothing here is built yet, except `fpga/pin_id` (below).
+Status: phase 0 done (2026-12-20, results below); next is phase 1 (scheme A). Decided: the
+application image harness set from the network, about 200 kHz (626 clocks of 125 MHz, 199.68
+kHz), and a target of 100 ps for the hand-placed delay line (scheme C).
 
 ## Read first: working in this worktree
 
@@ -28,9 +30,9 @@ Status: plan only. Nothing here is built yet, except `fpga/pin_id` (below).
   baseboard JTAG is not safe either; there is no JTAG cable on the board now anyway, so every
   image goes over the network.
 - **Efinity 2026.2** (`~/efinity/2026.2/bin/setup.sh`); 2026.1 is gone. `fpga/pin_id/build.sh`
-  defaults to 2026.2; the older build scripts (tsemac_soc, board_test, ...) still default to
-  2026.1: run them with `EFINITY_SETUP=$HOME/efinity/2026.2/bin/setup.sh` (or update their
-  default on this branch). The tsemac_soc images on the board were built with 2026.1; images from
+  and, on this branch, `fpga/tsemac_soc/build.sh` default to 2026.2; the other older build
+  scripts (board_test, ...) still default to 2026.1: run them with
+  `EFINITY_SETUP=$HOME/efinity/2026.2/bin/setup.sh`. The tsemac_soc images on the board were built with 2026.1; images from
   2026.2 load fine as the application image (pin_id did).
 - **Python.** A shell that sourced Efinity's setup.sh has `PYTHONHOME`/`PYTHONPATH` set for
   Efinity's own Python, which breaks every other interpreter. Run Efinity scripts with that
@@ -47,6 +49,12 @@ Status: plan only. Nothing here is built yet, except `fpga/pin_id` (below).
     2026-12-20); copying that folder here is simplest.
   - `firmware/.venv`: symlink the main checkout's (`ln -s ../../ti60_ac_inout_psu/firmware/.venv
     firmware/.venv`) or run `setup.sh`.
+  - The nested submodule `fpga/source/fpga_communication/hVHDL_fpga_interconnect`: `git -C
+    fpga/source/fpga_communication submodule update --init hVHDL_fpga_interconnect` (the
+    builds and VUnit need it).
+  - Careful: `build.sh images` (`make_images.py`) overwrites `images/application_update.bin`
+    with this branch's image (the harness). The image that restores the board as `main` has it
+    stays in the main checkout's `fpga/tsemac_soc/images/`.
 - **The board on the network.** Zephyr at `192.168.20.11` (the PC's adapter "Ethernet 3",
   192.168.20.25; WSL reaches it through Windows NAT). `curl http://192.168.20.11/update` shows
   the running slot, the FPGA role (golden/application), and the application image's
@@ -87,9 +95,11 @@ Status: plan only. Nothing here is built yet, except `fpga/pin_id` (below).
   the user-level `adp3450-scope` skill (`scope.py` for captures, `edges.py` for interpolated
   edge times and delays against a reference channel).
 
-  The three HSIO pins swing to 3.4 V, although every design so far sets them as 1.8 V
-  LVCMOS: their bank runs at 3.3 V. The test designs set the bank and IO standard to 3.3 V,
-  so the timing model and the drive strength options are the real ones.
+  The three HSIO pins (bank 3A, GPIOR_P/N_10..19, which also holds the 50 MHz reference input)
+  are 1.8 V IO: the 3.3 V the scope sees is the far side of the board's level shifters (the
+  user, 2026-12-20). Efinity allows only 1.2, 1.5 and 1.8 V on an HSIO bank, so 3A stays 1.8 V.
+  Every edge measured at the header has been through a level shifter: its delay is in each
+  channel's skew, and its edge shape and jitter in every measurement.
 - **Loading without JTAG.** A test design goes to the board as the application image over the
   network (`/update`). It has no CPU or network itself, so it carries a fallback timer: after
   N seconds it reloads the golden image, which comes back on the network and stays (the image
@@ -108,7 +118,21 @@ Status: plan only. Nothing here is built yet, except `fpga/pin_id` (below).
     and timing paths from a script: use it to check that the delay line was placed and
     routed as meant, on every build.
   - With a local-feedback PLL, CLKOUT0 = Fin x M / N and M = 5 is rejected; the 125 MHz
-    setup is M 4, N 1, O 2, CLKOUT0 /10 (200 MHz, feedback), CLKOUT1 /16.
+    setup is M 4, N 1, O 2, CLKOUT0 /10 (200 MHz, feedback), CLKOUT1 /16. In general the VCO is
+    Fin x M x O x (feedback output's divider) / N, it must be 2200..5500 MHz, and an output is
+    VCO / O / its divider; PLL phase steps are a quarter of a 2000 MHz period (250 ps).
+  - Design check of the probe pins (bank 3A at 1.8 V, 2026-12-20): `DDIO_RESYNC` with
+    `OUTDELAY` 15 passes; `SERIAL` passes when the fast clock is exactly 4x the parallel clock
+    (8 bits a parallel clock, the fast clock used on both edges) and lags it by 1/4..3/4 of a
+    fast period. So the serializer's bit at a 125 MHz parallel clock is 1 ns (no better than
+    DDIO at 500 MHz); 500 ps bits need a 250 MHz parallel and a 1 GHz fast clock, which passes
+    the check (whether it closes timing and toggles the pin is for a build).
+  - PLLs of the Ti60F225: PLL_TL0 (the Ethernet receive clock), PLL_TR0 (main: outputs 0..3
+    used, CLKOUT4 free: IO registers only), PLL_BL0 and PLL_BR0 free. Both free ones take
+    io_tseClk as a core reference (REFCLK_SOURCE CORE, M 2, N 1, O 2, CLKOUT0 /8 = 250 MHz as
+    feedback and parallel clock, an output /2 = 1 GHz with phase setting 1) and pass the
+    design check feeding the serializer on GPIOR_P_16. Their external reference pins are in
+    use (GPIOR_29_PLLIN2 is adc_pri_sdo) or not wired to the oscillator.
 
 ## The PWM in every scheme
 
@@ -126,6 +150,28 @@ every fine code: the DDIO and serializer ones fully in simulation, the delay lin
 coarse timing and tap selection (its delays exist only on silicon).
 
 ## Measuring with the scope
+
+**What phase 0 found (2026-12-20), and what `fpga/hrpwm/scripts/measure.py` does now:**
+
+- **Per-edge interpolation does not work here.** The level-shifted edges are about 3 ns (10-90 %)
+  at the scope, short against its 10 ns samples, so an edge time interpolated between two
+  samples says mostly where the samples fell: single-edge errors of several ns, bimodal (peaks
+  about 9 ns apart), and means off by hundreds of ps that do not average out.
+- **Equivalent time instead.** The harness repeats exactly every period, and 5.008 us is not a
+  whole number of samples, so a capture's samples fall at every phase of the period. The period
+  is fitted to the reference's rising edges (counted edge to edge, then refined from the edge's
+  drift across sixteen parts of the capture: the board's and the scope's clocks differ by
+  about 6 ppm), every sample of every channel is placed by its phase and averaged into 25 ps
+  bins, and edges are the mid-level crossings of those folded waveforms. One capture (2 M
+  samples, 21 ms, 4200 periods) gives one delay per edge with a spread of about 20 ps over
+  captures; 8 captures, about 7 ps. `measure.py waves` plots the folded waveforms.
+- **Edges of different channels must be apart.** Switching together, the three outputs move
+  each other's edges by 0.23..0.29 ns (crosstalk, through the level shifters and the probes'
+  long ground leads: a low output dips 0.3 V when its neighbours rise, and every edge rings at
+  about 8 ns), and a channel's edge near another's ringing reads up to 0.75 ns off. Measured
+  800 ns apart (`ISOLATED` in measure.py), known shifts read back right.
+
+The original reasoning, kept for the record (items 1 and 2 are superseded by the above):
 
 The ADP3450 samples at 100 MS/s with four channels (125 MS/s requested gave 100) and its
 analog bandwidth makes the edges a few ns long. That is far too coarse to see a 100 ps step
@@ -193,11 +239,11 @@ Pins for the measurements, with the probes where they are now:
 
 ### 0. Ground work
 
-- Bank voltage: set the right-hand HSIO bank to 3.3 V, build, and confirm the design check
-  allows `DDIO_RESYNC` and `SERIAL` at 3.3 V LVCMOS on the three HSIO probe pins. If SERIAL is
-  not allowed there, find out where it is (another bank at 1.8 V) and move a probe.
+- Bank voltage: ~~set the right-hand HSIO bank to 3.3 V~~ (wrong: the bank is 1.8 V behind
+  level shifters, see above); the design check allows `DDIO_RESYNC` and `SERIAL` at 1.8 V on
+  the three HSIO probe pins. Done.
 - PLLs: find which of the Ti60's PLLs `tsemac_soc` leaves free, and where they can take
-  their reference from (the 50 MHz pin, or a core clock), for the fast clocks of A and B.
+  their reference from (the 50 MHz pin, or a core clock), for the fast clocks of A and B. Done (above: BL0 and BR0, from a core clock).
 - Firmware register command and the harness block on the bus (or the standalone sweep,
   depending on the decision below).
 - Measurement script, and its calibration: probe skew, known clock and DDIO shifts,
@@ -251,15 +297,60 @@ Pins for the measurements, with the probes where they are now:
   logic used, clock, and what calibration it needs. Written into this document with the
   plots, and the decision on what the PSU modulators use.
 
-## Decisions for the user
+## Decisions (the user, 2026-12-20)
 
-1. **Harness:** application image with a network register command (recommended), or
-   standalone self-sweeping test designs?
-2. **PWM frequency** for the measurements: the PSU's switching frequencies, or a fixed test
-   frequency (around 200 kHz, chosen off any simple fraction of 10 ns)?
-3. **Accuracy target:** what step and INL would make the result useful for the PSU (for
-   example 100 ps step, INL within +-1 step)? It decides how far the delay line and its
-   calibration need to go.
+1. **Harness:** the application image with a network register command.
+2. **PWM frequency:** about 200 kHz: 626 clocks at 125 MHz, 5.008 us (199.68 kHz). 625 clocks
+   would be exactly 500 scope samples.
+3. **Accuracy target:** 100 ps steps for the hand-placed delay line (scheme C).
+
+## Phase 0 as built (2026-12-20)
+
+- **FPGA:** `fpga/source/hrpwm/hrpwm_harness.vhd` at registers 1400.. (`fpga_registers_pkg`
+  reserves 1400..1463), in `tsemac_soc_top` on io_tseClk; three `ddio_edge_channel`s (reference,
+  a, b) whose rise and fall are set in half clocks (4 ns) and taken at a period start, and the
+  trigger. The LCD's SCK and LED and the touch screen's CLK pins are the harness's in this
+  branch's image (the LCD stays dark). OUTDELAY of a and b from `HRPWM_OUTDELAY_A/B` when
+  `gen_peri.py` runs (default 0), readable in the build register. VUnit:
+  `hrpwm_harness_tb` (every rise and fall pair of an 8-clock period on all channels, settings
+  only at a period start, trigger, build word). The image closes timing (io_tseClk 171.8 MHz,
+  worst hold slack 26 ps), loads over the network and confirms itself.
+- **Firmware:** `/reg` (`firmware/apps/scope/src/hrpwm_regs.c`):
+  `GET /reg?a=1400&n=10` reads, `POST /reg?a=1403&w=401,1027` writes and reads back; refused
+  outside 1400..1463. Installed on the board (slot 1, sequence 128).
+- **Script:** `fpga/hrpwm/scripts/measure.py` (`info`, `edges`, `calibrate`, `sweep`,
+  `waves`), results in `fpga/hrpwm/results/`.
+
+### Phase 0 results
+
+The calibration (`measure.py calibrate`, results/2026-12-20_135442_calibrate; the same with every edge together,
+before `ISOLATED`: results/2026-12-20_135240_calibrate_edges_together), x10 probes with
+their ground leads (not springs), 100 MS/s, 8 captures of 2 M samples per point, each point
+twice:
+
+| | rising edge | falling edge |
+|---|---|---|
+| whole-clock shifts (+-8, +16 ns) read back | -7.6 .. +9.0 ps | -8.5 .. +3.9 ps |
+| half-clock (DDIO) shifts (+-4 ns) read back | +2.8 .. +14.4 ps | +18.8 .. +36.5 ps |
+| one setting measured 6 times, peak to peak | 18.8 ps (a), 18.8 ps (b) | 9.9 ps (a), 9.3 ps (b) |
+| skew to the reference, edges apart | a 0.297 ns, b 0.386 ns | a 0.253 ns, b 0.347 ns |
+| skew to the reference, all switching together | a 0.527 ns, b 0.672 ns | a 0.481 ns, b 0.610 ns |
+
+- The exit criteria are met for whole clocks and for rising edges: within +-20 ps of the
+  asked shift, and one setting repeats within about +-10 ps. The falling edge's half-clock
+  shifts read 20..35 ps long while its whole-clock shifts do not: the expected DDIO pattern,
+  the LO half's falling edge about 25 ps off the HI half's, a property of the output, not of the
+  measurement. Scheme A's measurement will show it as every other code's DNL.
+- **OUTDELAY:** an image with b's OUTDELAY 15 (a's 0) against the one with both 0, edges apart,
+  16 captures each: b's rising edge 0.728 ns later, its falling edge 0.778 ns, so a step is about
+  49 ps (rising) to 52 ps (falling) on average over the 15; a moved +8 ps and 0 ps (the
+  builds' own difference, within the noise). A fine static delay: no use for modulation, but
+  for trimming one pin against another, and a hint at what a delay element in the IO is worth.
+- Still to do some time: the probes' own skew (both probes on one pin). Skew does not enter any
+  step size, only absolute delays.
+- For the measurements to come: keep the channel under test's edges away from the other
+  channels' (the harness lets each channel's edges be placed anywhere), and better probe
+  grounding (springs) should reduce the ringing and the coupling.
 
 ## Risks
 

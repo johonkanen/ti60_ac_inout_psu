@@ -10,6 +10,7 @@ library ieee;
     use work.fixed_format_pkg.all;
     use work.scaler_channels_pkg.all;
     use work.output_control_program_pkg.boost_max_readings;
+    use work.hrpwm_build_pkg.all;
 
 -- The ti60_ac_psu control board's FPGA design, for Zephyr on the Sapphire SoC:
 --   sapphire_subsystem  the Efinix IP cores: the Sapphire SoC with the HyperRAM as its main
@@ -43,6 +44,9 @@ library ieee;
 --                       cascaded control (1180..) on a microprogram processor, which runs the
 --                       input boost's voltage control too
 --   input_boost_control the input bridge as a boost from a DC source (1260..)
+--   hrpwm_harness       hrpwm branch: the high-resolution PWM tests on the right-hand
+--                       header's scope probes (1400..), on the LCD's SCK and LED and the
+--                       touch screen's CLK pins (docs/hrpwm_plan.md)
 -- The relays are held low.
 -- The transmit stream fills in IPv4, TCP, UDP and ICMP checksums on its way to the MAC
 -- (ethernet/ethernet_subsystem.vhd, ethernet/tx_checksum_inserter.vhd).
@@ -116,10 +120,17 @@ entity tsemac_soc_top is
         -- the power stage's isolated sigma-delta current modulators: a common clock, their data
         ;grid_inu_sdm_clock, output_inu_sdm_clock, dab_sdm_clock : out std_logic
         ;grid_inu_sdm_data, output_inu_sdm_data, dab_sdm_data : in std_logic
-        -- the face panel's LCD (ILI9488 over SPI, written only)
-        ;lcd_cs, lcd_reset, lcd_dc, lcd_sck, lcd_mosi, lcd_led : out std_logic
-        -- its touch controller (XPT2046 over SPI, polled)
-        ;touch_cs, touch_clk, touch_din : out std_logic
+        -- the face panel's LCD (ILI9488 over SPI, written only); SCK and LED are the HRPWM
+        -- harness's here
+        ;lcd_cs, lcd_reset, lcd_dc, lcd_mosi : out std_logic
+        -- its touch controller (XPT2046 over SPI, polled); CLK is the HRPWM harness's
+        ;touch_cs, touch_din : out std_logic
+        -- the HRPWM harness: CH1 trigger (GPIOR_24), CH2 reference (lcd_sck's GPIOR_N_13),
+        -- CH3 channel a (lcd_led's GPIOR_P_16), CH4 channel b (touch_clk's GPIOR_P_18)
+        ;hrpwm_trigger : out std_logic
+        ;hrpwm_ref_HI, hrpwm_ref_LO : out std_logic
+        ;hrpwm_a_HI, hrpwm_a_LO     : out std_logic
+        ;hrpwm_b_HI, hrpwm_b_LO     : out std_logic
         ;touch_dout : in std_logic
 
         ;system_uart_0_io_txd : out std_logic
@@ -217,6 +228,8 @@ architecture rtl of tsemac_soc_top is
     signal panel_stop, panel_stopping, panel_stop_dhb : boolean := false;
     signal touch_stop           : boolean;
     signal bus_from_sequencer   : fpga_interconnect_record := init_fpga_interconnect;
+    signal bus_from_hrpwm       : fpga_interconnect_record := init_fpga_interconnect;
+    signal lcd_sck, lcd_led, touch_clk : std_logic;   -- their pins are the HRPWM harness's
     signal seq_gates_on, gates_all_on, seq_clear_trip, seq_dhb_start, seq_output_arm, seq_stop : boolean;
     signal seq_boost_start, seq_dhb_hold, seq_output_stop, boost_at_reference : boolean;
     signal panel_count          : natural range 0 to panel_hold_clocks := 0;
@@ -367,7 +380,23 @@ begin
                        and bus_from_protection and bus_from_output and bus_from_output_control
                        and bus_from_waveform and bus_from_boost
                        and bus_from_lcd and bus_from_touch and bus_from_version
-                       and bus_from_sequencer;
+                       and bus_from_sequencer and bus_from_hrpwm;
+------------------------------------------------------------------------
+    u_hrpwm : entity work.hrpwm_harness
+    generic map(g_base_address => hrpwm_registers.base, g_outdelay_a => hrpwm_outdelay_a,
+                g_outdelay_b => hrpwm_outdelay_b)
+    port map(
+        clock    => io_tseClk
+        ,bus_in  => bus_to_slaves
+        ,bus_out => bus_from_hrpwm
+        ,trigger => hrpwm_trigger
+        ,ref_hi  => hrpwm_ref_HI
+        ,ref_lo  => hrpwm_ref_LO
+        ,a_hi    => hrpwm_a_HI
+        ,a_lo    => hrpwm_a_LO
+        ,b_hi    => hrpwm_b_HI
+        ,b_lo    => hrpwm_b_LO
+    );
 ------------------------------------------------------------------------
     -- the golden or application image (image_role_pkg, written by build.sh), and switching
     -- between them, registers at 800..; the application image goes back to the golden one

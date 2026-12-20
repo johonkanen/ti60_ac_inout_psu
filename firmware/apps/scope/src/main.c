@@ -1,6 +1,7 @@
 /*
  * Oscilloscope web app: serves the scope web client from flash and its /ws WebSocket on
- * port 80, takes firmware updates on /update and web client files on /files/.
+ * port 80, takes firmware updates on /update and web client files on /files/, and gives
+ * scripts the high-resolution PWM test registers on /reg.
  * The address comes from DHCP and is printed on the console.
  */
 #include <zephyr/kernel.h>
@@ -166,6 +167,11 @@ HTTP_SERVICE_DEFINE(scope_service, NULL, &http_port, CONFIG_HTTP_SERVER_MAX_CLIE
 HTTP_RESOURCE_DEFINE(ws_resource, scope_service, "/ws", &ws);
 HTTP_RESOURCE_DEFINE(update_resource, scope_service, "/update", &fw_update_resource);
 HTTP_RESOURCE_DEFINE(files_resource, scope_service, "/files/*", &http_files_resource);
+#ifdef CONFIG_SCOPE_CAPTURE_HW
+/* the high-resolution PWM test registers, for scripts (hrpwm_regs.c) */
+extern struct http_resource_detail_dynamic hrpwm_reg_resource;
+HTTP_RESOURCE_DEFINE(reg_resource, scope_service, "/reg", &hrpwm_reg_resource.common);
+#endif
 /* the web client: everything the others do not take. A resource, not the service's fallback:
  * the server releases a dynamic resource whose transfer broke off (a reset connection) only
  * for its resources, a fallback stayed held and answered every later request 409. Its name

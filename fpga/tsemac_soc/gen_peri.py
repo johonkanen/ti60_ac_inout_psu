@@ -230,19 +230,48 @@ for name, pin in [
         ("lcd_cs", "GPIOR_N_06"),
         ("lcd_reset", "GPIOR_P_11"),
         ("lcd_dc", "GPIOR_P_13"),
-        ("lcd_sck", "GPIOR_N_13"),
         ("lcd_mosi", "GPIOR_N_16"),
-        ("lcd_led", "GPIOR_P_16"),
-        ("touch_clk", "GPIOR_P_18"),
         ("touch_cs", "GPIOR_N_18"),
         ("touch_din", "GPIOR_N_19"),
 ]:
     design.create_output_gpio(name)
     design.set_property(name, "IO_STANDARD", "1.8_V_LVCMOS")
     design.assign_resource(name, pin)
+# hrpwm branch: lcd_sck (GPIOR_N_13), lcd_led (GPIOR_P_16) and touch_clk (GPIOR_P_18) are
+# the high-resolution PWM harness's outputs below (the LCD stays dark, the touch reads nothing)
+
 design.create_input_gpio("touch_dout")
 design.set_property("touch_dout", "IO_STANDARD", "3.3_V_LVCMOS")
 design.assign_resource("touch_dout", "GPIOR_22")
+
+# the high-resolution PWM test harness (docs/hrpwm_plan.md, source/hrpwm/hrpwm_harness.vhd) on
+# the four scope probes of the right-hand header: the trigger on an HVIO pin, the reference
+# and the two channels under test on HSIO pins of bank 3A through DDIO registers on io_tseClk.
+# Bank 3A is 1.8 V: the header's 3.3 V comes from the board's level shifters, so every edge
+# the scope sees has been through one. OUTDELAY (0..15 steps) of channels a and b from
+# HRPWM_OUTDELAY_A and HRPWM_OUTDELAY_B (default 0), also written to hrpwm_build_pkg.vhd for
+# the harness's build register.
+hrpwm_outdelay = {"hrpwm_ref": 0,
+                  "hrpwm_a": int(os.environ.get("HRPWM_OUTDELAY_A", "0")),
+                  "hrpwm_b": int(os.environ.get("HRPWM_OUTDELAY_B", "0"))}
+design.create_output_gpio("hrpwm_trigger")
+design.set_property("hrpwm_trigger", "IO_STANDARD", "3.3_V_LVCMOS")
+design.assign_resource("hrpwm_trigger", "GPIOR_24")
+for name, pin in [("hrpwm_ref", "GPIOR_N_13"), ("hrpwm_a", "GPIOR_P_16"), ("hrpwm_b", "GPIOR_P_18")]:
+    design.create_output_gpio(name)
+    design.set_property(name, {"IO_STANDARD": "1.8_V_LVCMOS", "OUT_REG": "DDIO_RESYNC"})
+    design.set_property(name, {"OUT_HI_PIN": f"{name}_HI", "OUT_LO_PIN": f"{name}_LO",
+                               "OUT_CLK_PIN": "io_tseClk", "OUTDELAY": str(hrpwm_outdelay[name])})
+    design.assign_resource(name, pin)
+    got = design.get_property(name, ["OUT_REG", "OUTDELAY"])
+    if got != {"OUT_REG": "DDIO_RESYNC", "OUTDELAY": str(hrpwm_outdelay[name])}:
+        raise SystemExit(f"{name}: {got}")
+with open(os.path.join(here, "hrpwm_build_pkg.vhd"), "w") as f:
+    f.write("-- written by gen_peri.py: the harness's output delays, as in the interface\n"
+            "package hrpwm_build_pkg is\n"
+            f"    constant hrpwm_outdelay_a : natural := {hrpwm_outdelay['hrpwm_a']};\n"
+            f"    constant hrpwm_outdelay_b : natural := {hrpwm_outdelay['hrpwm_b']};\n"
+            "end package hrpwm_build_pkg;\n")
 
 # a board fix: output_inu leg 2's high side is on a flywire to GPIOR_21 (a 3.3 V bank) instead of
 # the schematic's GPIOL_P_09, which is left unassigned (only its weak pull-up, never driven: its
