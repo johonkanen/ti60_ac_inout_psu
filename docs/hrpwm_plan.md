@@ -13,8 +13,9 @@ achieves on the board with the ADP3450 scope:
 The schemes stack: A or B gives the coarse step and C covers one coarse step in fine taps. A
 hybrid is the likely end result, but each scheme is measured on its own first.
 
-Status: phase 0 done; phase 1 (scheme A) built and measured at 250 and 500 MHz, built at 800 and
-1000 MHz, stopped before measuring 1000 MHz (2026-12-20: see "Where phase 1 stopped" below). Decided: the
+Status (2026-12-21): phase 0 and phase 1 (scheme A) done: 800 MHz, 625 ps steps, is its usable top.
+Phase 3's groundwork done: a hand-placed, frozen 96-tap carry delay line on b's pin, measured (see
+"Phase 3 groundwork" and "Where we stopped" below). Phase 2 (serializer) not started. Decided: the
 application image harness set from the network, about 200 kHz (626 clocks of 125 MHz, 199.68
 kHz), and a target of 100 ps for the hand-placed delay line (scheme C).
 
@@ -501,6 +502,10 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   (110, 260). Folded modulo the 1.25 ns coarse step (a tap 1.25 ns later with the coarse edge a
   clock earlier): a delay every 13 ps on average, one gap over 100 ps (178 ps rise, 137 ps fall).
   So the 100 ps target is met except for one hole, which comes from the tree's routing.
+- **Where we stopped (2026-12-21):** the board runs the locked delay line image at 800 MHz (CRC
+  889a054d; fpga/tsemac_soc/efx_pnr_settings.ini enables the locks for every build in that
+  directory: delete or edit it to build without them). The how-to is the skill
+  `efinity-hand-placement`; partitions are documented there but not tried.
 - Next for scheme C: close the hole (more taps or a better placed tree), the injection design
   without a tree, the drift with temperature, and the line in a PWM (rise and fall lines).
 
