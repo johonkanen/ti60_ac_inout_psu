@@ -11,3 +11,6 @@ image_role_pkg_*.vhd
 tsemac_soc_golden.xml
 tsemac_soc_application.xml
 hrpwm_build_pkg.vhd
+hrpwm.sdc
+tsemac_soc_golden.sdc
+tsemac_soc_application.sdc

@@ -246,14 +246,72 @@ design.assign_resource("touch_dout", "GPIOR_22")
 
 # the high-resolution PWM test harness (docs/hrpwm_plan.md, source/hrpwm/hrpwm_harness.vhd) on
 # the four scope probes of the right-hand header: the trigger on an HVIO pin, the reference
-# and the two channels under test on HSIO pins of bank 3A through DDIO registers on io_tseClk.
-# Bank 3A is 1.8 V: the header's 3.3 V comes from the board's level shifters, so every edge
-# the scope sees has been through one. OUTDELAY (0..15 steps) of channels a and b from
-# HRPWM_OUTDELAY_A and HRPWM_OUTDELAY_B (default 0), also written to hrpwm_build_pkg.vhd for
-# the harness's build register.
+# and the two channels under test on HSIO pins of bank 3A through DDIO registers on the
+# harness's fast clock. Bank 3A is 1.8 V: the header's 3.3 V comes from the board's level
+# shifters, so every edge the scope sees has been through one.
+#   HRPWM_FAST_MHZ     the fast clock (default 250), from PLL_BR0 with a core reference: a
+#                      register toggled by io_tseClk, 62.5 MHz (a PLL output clock may not
+#                      drive logic, so io_tseClk itself cannot be the reference):
+#                      the PLL's settings searched below
+#   HRPWM_OUTDELAY_A/B OUTDELAY (0..15 steps) of channels a and b (default 0)
+# The choices go to hrpwm_build_pkg.vhd (the harness's generics) and hrpwm.sdc (the fast clock's
+# constraint, which build.sh adds to the project's).
+from fractions import Fraction
+hrpwm_fast = Fraction(os.environ.get("HRPWM_FAST_MHZ", "250"))
 hrpwm_outdelay = {"hrpwm_ref": 0,
                   "hrpwm_a": int(os.environ.get("HRPWM_OUTDELAY_A", "0")),
                   "hrpwm_b": int(os.environ.get("HRPWM_OUTDELAY_B", "0"))}
+
+def hrpwm_pll_settings(fast):
+    """M, N, O and the dividers of CLKOUT0 (the fast clock) and CLKOUT1 (the feedback, through the
+    core) for fast = 62.5 x M x feedback divider / (N x CLKOUT0's
+    divider), the VCO (62.5 x M x O x feedback divider / N) in 2200..5500 MHz. The PLL takes M and
+    N of 1, 2 or 4 only, so CLKOUT0 as its own feedback would stop at 250 MHz. The highest VCO
+    is preferred (the finest phase steps, the least jitter)."""
+    ref = Fraction(125, 2)
+    best = None
+    for m in (1, 2, 4):
+        for n in (1, 2, 4):
+            for o in (1, 2, 4, 8, 16):
+                for fb in range(1, 129):
+                    vco = ref * m * o * fb / n
+                    if not 2200 <= vco <= 5500:
+                        continue
+                    div = vco / o / fast
+                    if div.denominator == 1 and 1 <= div <= 128:
+                        if best is None or abs(vco - 4000) < abs(best[0] - 4000):
+                            best = (vco, m, n, o, fb, int(div))
+    if best is None:
+        raise SystemExit(f"no PLL settings for {fast} MHz from 62.5 MHz")
+    return best[1:]
+
+m, n, o, fb, div = hrpwm_pll_settings(hrpwm_fast)
+design.create_block("hrpwm_pll", "PLL")
+design.assign_resource("hrpwm_pll", "PLL_BR0", "PLL")
+design.set_property("hrpwm_pll", {
+    "REFCLK_SOURCE"     : "CORE",
+    "CORE_CLK_PIN"      : "hrpwm_pll_ref",
+    "REFCLK_FREQ"       : "62.5",
+    "M"                 : str(m),
+    "N"                 : str(n),
+    "O"                 : str(o),
+    "LOCKED_PIN"        : "hrpwm_pll_locked",
+    "CLKOUT0_EN"        : "1",
+    "CLKOUT0_DIV"       : str(div),
+    "CLKOUT0_PIN"       : "hrpwm_fast_clk",
+    "CLKOUT0_CONN_TYPE" : "GCLK",
+    "CLKOUT1_EN"        : "1",
+    "CLKOUT1_DIV"       : str(fb),
+    "CLKOUT1_PIN"       : "hrpwm_pll_feedback",
+}, block_type="PLL")
+# the feedback after its output exists: CLKOUT1 through the core's clock network (local
+# feedback takes CLKOUT0 only on this PLL)
+design.set_property("hrpwm_pll", {"FEEDBACK_MODE": "CORE", "FEEDBACK_CLK": "CLK1"}, block_type="PLL")
+hrpwm_clock = design.calc_pll_clock("hrpwm_pll")
+print("hrpwm_pll", hrpwm_clock)
+if abs(Fraction(hrpwm_clock["CLKOUT0_FREQ"]) - hrpwm_fast) > Fraction(1, 1000):
+    raise SystemExit(f"hrpwm_pll gives {hrpwm_clock['CLKOUT0_FREQ']} MHz, not {hrpwm_fast}")
+
 design.create_output_gpio("hrpwm_trigger")
 design.set_property("hrpwm_trigger", "IO_STANDARD", "3.3_V_LVCMOS")
 design.assign_resource("hrpwm_trigger", "GPIOR_24")
@@ -261,17 +319,29 @@ for name, pin in [("hrpwm_ref", "GPIOR_N_13"), ("hrpwm_a", "GPIOR_P_16"), ("hrpw
     design.create_output_gpio(name)
     design.set_property(name, {"IO_STANDARD": "1.8_V_LVCMOS", "OUT_REG": "DDIO_RESYNC"})
     design.set_property(name, {"OUT_HI_PIN": f"{name}_HI", "OUT_LO_PIN": f"{name}_LO",
-                               "OUT_CLK_PIN": "io_tseClk", "OUTDELAY": str(hrpwm_outdelay[name])})
+                               "OUT_CLK_PIN": "hrpwm_fast_clk", "OUTDELAY": str(hrpwm_outdelay[name])})
     design.assign_resource(name, pin)
     got = design.get_property(name, ["OUT_REG", "OUTDELAY"])
     if got != {"OUT_REG": "DDIO_RESYNC", "OUTDELAY": str(hrpwm_outdelay[name])}:
         raise SystemExit(f"{name}: {got}")
+
+# the default period: about 200 kHz, 5008 ns (as phase 0's 626 clocks of 125 MHz)
+hrpwm_khz = int(hrpwm_fast * 1000)
+hrpwm_period = round(Fraction(5008, 1000) * hrpwm_fast)
 with open(os.path.join(here, "hrpwm_build_pkg.vhd"), "w") as f:
-    f.write("-- written by gen_peri.py: the harness's output delays, as in the interface\n"
+    f.write("-- written by gen_peri.py: the harness's build settings, as in the interface\n"
             "package hrpwm_build_pkg is\n"
-            f"    constant hrpwm_outdelay_a : natural := {hrpwm_outdelay['hrpwm_a']};\n"
-            f"    constant hrpwm_outdelay_b : natural := {hrpwm_outdelay['hrpwm_b']};\n"
+            f"    constant hrpwm_outdelay_a  : natural := {hrpwm_outdelay['hrpwm_a']};\n"
+            f"    constant hrpwm_outdelay_b  : natural := {hrpwm_outdelay['hrpwm_b']};\n"
+            f"    constant hrpwm_fast_khz    : natural := {hrpwm_khz};\n"
+            f"    constant hrpwm_default_period : natural := {hrpwm_period};\n"
             "end package hrpwm_build_pkg;\n")
+with open(os.path.join(here, "hrpwm.sdc"), "w") as f:
+    f.write("# written by gen_peri.py: the high-resolution PWM harness's fast clock (build.sh adds this\n"
+            "# to the project's constraints); its domain meets the bus's only through the harness's\n"
+            "# request / acknowledge crossing\n"
+            f"create_clock -period {1000 / float(hrpwm_fast):.4f} -name hrpwm_fast_clk [get_ports {{hrpwm_fast_clk}}]\n"
+            "set_clock_groups -asynchronous -group {hrpwm_fast_clk} -group {io_tseClk}\n")
 
 # a board fix: output_inu leg 2's high side is on a flywire to GPIOR_21 (a 3.3 V bank) instead of
 # the schematic's GPIOL_P_09, which is left unassigned (only its weak pull-up, never driven: its
@@ -340,5 +410,6 @@ design.set_device_property("cfg", "ERROR_PIN", "cfg_ERROR", "RU")
 
 print(design.calc_pll_clock("main_pll"))
 print(design.calc_pll_clock("rx_pll"))
+print(design.calc_pll_clock("hrpwm_pll"))
 
 design.save()

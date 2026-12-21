@@ -13,7 +13,8 @@ achieves on the board with the ADP3450 scope:
 The schemes stack: A or B gives the coarse step and C covers one coarse step in fine taps. A
 hybrid is the likely end result, but each scheme is measured on its own first.
 
-Status: phase 0 done (2026-12-20, results below); next is phase 1 (scheme A). Decided: the
+Status: phase 0 done; phase 1 (scheme A) built and measured at 250 and 500 MHz, built at 800 and
+1000 MHz, stopped before measuring 1000 MHz (2026-12-20: see "Where phase 1 stopped" below). Decided: the
 application image harness set from the network, about 200 kHz (626 clocks of 125 MHz, 199.68
 kHz), and a target of 100 ps for the hand-placed delay line (scheme C).
 
@@ -323,8 +324,8 @@ Pins for the measurements, with the probes where they are now:
 
 ### Phase 0 results
 
-The calibration (`measure.py calibrate`, results/2026-12-20_135442_calibrate; the same with every edge together,
-before `ISOLATED`: results/2026-12-20_135240_calibrate_edges_together), x10 probes with
+The calibration (`measure.py calibrate`, results/2026-12-20_135442_calibrate_phase0; the same with every edge together,
+before `ISOLATED`: results/2026-12-20_135240_calibrate_edges_together_phase0), x10 probes with
 their ground leads (not springs), 100 MS/s, 8 captures of 2 M samples per point, each point
 twice:
 
@@ -351,6 +352,86 @@ twice:
 - For the measurements to come: keep the channel under test's edges away from the other
   channels' (the harness lets each channel's edges be placed anywhere), and better probe
   grounding (springs) should reduce the ringing and the coupling.
+
+## Phase 1 as built (2026-12-20, not committed yet at the stop)
+
+The harness was rebuilt for scheme A; the phase 0 harness (`ddio_edge_channel`, rise and fall on
+io_tseClk) is gone, its results stay in `results/*_phase0`.
+
+- **FPGA** (`fpga/source/hrpwm/`): `hrpwm_pkg` (settings, edges, the symmetric arithmetic:
+  rise = center - floor(duty / 2), fall = rise + duty, in fine steps of half a fast clock),
+  `fast_edge_channel` (one DDIO output: 13-bit count compared for equality in a 3-stage
+  pipeline of 2-bit compares and ANDs, a set/clear output stage, its own copy of its settings
+  and of the period's wrap), `hrpwm_fast_core` (the carrier and four channels: trigger, ref, a,
+  b), `hrpwm_harness` (bus side at 125 MHz: registers, the edges worked out, a request /
+  acknowledge crossing, staging a bus clock before the request). New register map in
+  `hrpwm_harness.vhd`: 0 period, 1/2 ref rise/fall, 3/4 a center/duty, 5/6 b rise/fall,
+  7 trigger, 8 build, 9 periods, 10 fast clock kHz, 11 scheme (1), 12 settings applied.
+  Defaults keep the channels' edges 1/8 period or more apart (ref 1/8..5/8, a 25 % centered at
+  3/8, b 7/10..8/10). `hrpwm_harness_tb`: every rise/fall pair, every center/duty pair against an
+  independent formula, settings crossing whole, defaults, registers; 5 of 5 pass.
+- **Clock** (`gen_peri.py`, `HRPWM_FAST_MHZ`, default 250): PLL_BR0. Its core reference cannot
+  be io_tseClk itself (a PLL output may not drive logic: "drives non-clock logic"), so a
+  register toggled by io_tseClk (62.5 MHz) is the reference. The PLL takes M and N of 1, 2 or 4
+  only and local feedback from CLKOUT0 only (which would stop at 250 MHz), so the feedback is
+  CLKOUT1 through the core (FEEDBACK_MODE CORE, `hrpwm_pll_feedback`) and CLKOUT0 is the fast
+  clock: fast = 62.5 x M x div1 / (N x div0), VCO near 4 GHz. `gen_peri.py` writes
+  `hrpwm_build_pkg.vhd` and `hrpwm.sdc`; `build.sh` makes `tsemac_soc_<role>.sdc` from
+  `tsemac_soc.sdc` and `hrpwm.sdc`.
+- **Script** (`measure.py`, rewritten for scheme A): `info`, `edges`, `calibrate` (a's center
+  moved 1, 2, -1, 4, -2, 8 steps, twice), `sweep --what center|duty --codes=-8:9` (step, DNL,
+  INL; `inl.png`, `steps.png`), `waves`, `steps --codes=0:6` (a's rising edge folded at
+  successive codes, overlaid). Each edge is the folded crossing nearest where the settings put
+  it (the steepest crossing was occasionally another one). Writes wait for the applied counter.
+  Note `--codes=-8:9` needs the `=` (argparse takes `-8:9` for an option).
+
+### Phase 1 results so far
+
+Timing (Efinity 2026.2, the whole application image):
+
+| fast clock | fine step | fast domain setup slack | its Fmax | worst path |
+|---|---|---|---|---|
+| 250 MHz | 2 ns | 1.763 ns | 447 MHz | settings load enable, fan-out 112 |
+| 500 MHz | 1 ns | 0.777 ns | 818 MHz | the same |
+| 800 MHz | 625 ps | 0.264 ns | 1014 MHz (limit 1000: global clock network) | the same |
+| 1000 MHz | 500 ps | 0.065 ns (hold 0.091) | 1069 MHz (limit 1000) | take -> ack (after the per-channel settings copies) |
+
+The global clock network's 1000 MHz is scheme A's ceiling on this device: 500 ps steps. The
+DDIO pins' clock to out is 1.484..2.226 ns (min..max corner) at every frequency, no warning about
+the IO's rate.
+
+On the board (8 captures of 2 M samples a point):
+
+- 250 MHz (2 ns steps): known shifts of +-2..16 ns read back within -22.5..+18.9 ps
+  (`results/*_calibrate_250MHz`; a build ran alongside: repeatability 24..40 ps p-p).
+- 500 MHz (1 ns steps): known shifts within -31..+19 ps, repeatability 16..25 ps p-p
+  (`*_calibrate_500MHz`). Center sweep: step 1000.1 ps (rise) / 999.8 ps (fall), DNL
+  -0.027..+0.034, INL within +-0.027 steps (`*_sweep_center_500MHz`). Duty sweep: 999.0 / 1001.0
+  ps, DNL and INL within +-0.017 steps (`*_sweep_duty_500MHz`). No even/odd (DDIO HI/LO) pattern
+  above the noise at 1 ns. `*_steps_500MHz/steps_overlay.png`: six 1 ns steps (code 0's trace
+  broader: its one capture folded less well).
+- 800 and 1000 MHz: built, timing closed, 1000 MHz image loaded and running (sequence of the
+  image after 92; CRC 835ca430, it confirmed itself; registers read 1 GHz, period 5008), not
+  measured yet.
+
+### Where phase 1 stopped (2026-12-20)
+
+- The board runs the 1000 MHz harness image; the firmware with /reg (slot 1, sequence 128).
+- Nothing of phase 1 is committed: the work tree has the HDL, testbench, gen_peri.py /
+  build.sh / top changes, measure.py and the results above. The last commit is phase 0's.
+- Next: on the 1000 MHz image, `measure.py calibrate`, `sweep --what center --codes=-8:9`,
+  `sweep --what duty --codes=-8:9` and `steps --codes=0:6` (about 12 minutes), with no build
+  running. Look for the DDIO HI/LO pattern (every other code) at 500 ps and whether the level
+  shifters still follow 500 ps steps cleanly. Then the plan's "one step above" on the board is
+  not possible through the clock network (1000 MHz cap); note it rather than force it.
+- Then the phase 1 table row for the comparison (step 500 ps, DNL/INL, jitter), and phase 2.
+- Jitter: per-edge times are not usable on this scope (phase 0), so measure.py records each
+  folded edge's 20-80 % time instead (ref about 2.38 ns, a 2.84 ns at 250 MHz); jitter adds to it
+  in quadrature with the edge's shape. Compare these across clocks rather than read them as
+  jitter.
+- Restoring the board to `main`'s image: upload the main checkout's
+  `fpga/tsemac_soc/images/application_update.bin` (this worktree's `images/` holds harness
+  builds).
 
 ## Risks
 

@@ -7,25 +7,31 @@ captures of all four probes at 100 MS/s:
 
     CH1 trigger (GPIOR_24)   CH2 reference (GPIOR_N_13)   CH3 channel a (GPIOR_P_16)   CH4 channel b (GPIOR_P_18)
 
-The edges are far faster than the 10 ns sample period, so an edge time interpolated between two
-samples says mostly where the samples fell (errors of several ns, bimodal, not averaging out cleanly:
-2026-12-20). Instead each capture is folded: the harness's outputs repeat every period exactly, the
-period (626 clocks, 5.008 us) is not a whole number of samples, so the samples of thousands of periods
-fall at every phase of it. The period and phase come from a straight-line fit to the reference's
-rising edges; every sample of every channel is placed by its phase in the period and averaged into
-25 ps bins, an equivalent-time waveform of each channel. Its edges are the mid-level crossings of
-those waveforms, and a's and b's are timed against the reference's (the nearest edge of the same
-direction). All four channels are sampled together, so the scope's timebase drops out. One value per
-capture and edge; the spread over captures is the measurement's own noise.
+Scheme A (phase 1): the harness's outputs switch in a fast clock domain through DDIO registers, so
+an edge is placed in fine steps of half a fast clock (the harness's register 10 gives the clock).
+Channel a is the PWM under test, symmetric around its center: rise = center - floor(duty / 2),
+fall = rise + duty, in fine steps. The defaults keep each channel's edges an eighth of a period
+or more from the others' (switching together they move each other's edges, phase 0).
+
+The edges are far faster than the 10 ns sample period, so each capture is folded into equivalent
+time: the outputs repeat every period exactly and the period is not a whole number of samples, so
+the samples of thousands of periods fall at every phase of it. The period and phase come from a
+straight-line fit to the reference's rising edges, refined from their drift over the capture;
+every sample of every channel is placed by its phase and averaged into 25 ps bins, and the edges
+are the mid-level crossings of those waveforms. a's and b's edges are timed against the
+reference's (the nearest of the same direction). One value per capture and edge; the spread over
+captures is the measurement's own noise. Each rising edge's 20-80 % time in the folded waveform
+is kept too: jitter widens it (in quadrature with the edge's own shape).
 
     measure.py info                         the harness's registers
-    measure.py edges [--isolated]           a and b against the reference at the current settings
-                                            (or with ISOLATED's edges apart)
-    measure.py calibrate [--captures N]     phase 0: the channels' skew with every edge equal, the known
-                                            shifts of whole and half clocks, repeatability
-    measure.py sweep --ch a --codes -4:5    a's two edges moved together by each code (half clocks)
-    measure.py waves [--shift N]            the folded waveforms around the reference's edges, a's
-                                            edges shifted by N half clocks
+    measure.py edges                        a and b against the reference at the current settings
+    measure.py calibrate                    known shifts of a (half and whole fast clocks), repeatability
+    measure.py sweep --what center --codes -8:9
+                                            a's center moved by each code (both edges a step each),
+                                            or its duty (--what duty: one edge a step each code)
+    measure.py waves [--shift N]            the folded waveforms around the reference's edges and
+                                            a's, a's center moved by N fine steps
+    measure.py steps [--codes 0:5]          a's rising edge folded at several codes, overlaid
 
 Run with the scope's venv: ~/waveforms_setup_for_claude/venv/bin/python -I measure.py ...
 Results (.npz, .json, .png) go to --out (default fpga/hrpwm/results/<date>_<command>).
@@ -42,18 +48,17 @@ import numpy as np
 
 BOARD = "192.168.20.11"
 BASE = 1400
-REG = {"period": 0, "ref_rise": 1, "ref_fall": 2, "a_rise": 3, "a_fall": 4, "b_rise": 5, "b_fall": 6,
-       "trigger": 7, "build": 8, "periods": 9}
-CLOCK_HZ = 125e6
-HALF_NS = 0.5e9 / CLOCK_HZ          # one half clock step, 4 ns
-DEFAULTS = {"period": 626, "ref_rise": 200, "ref_fall": 826, "a_rise": 200, "a_fall": 826,
-            "b_rise": 200, "b_fall": 826, "trigger": 16}
+REG = {"period": 0, "ref_rise": 1, "ref_fall": 2, "a_center": 3, "a_duty": 4, "b_rise": 5, "b_fall": 6,
+       "trigger": 7, "build": 8, "periods": 9, "fast_khz": 10, "scheme": 11, "applied": 12}
+SETTINGS = ("period", "ref_rise", "ref_fall", "a_center", "a_duty", "b_rise", "b_fall", "trigger")
 CHANNELS = {1: "trigger", 2: "ref", 3: "a", 4: "b"}
-# every channel's edges 200 half clocks (800 ns) from the others': an edge near another channel's
-# switches is moved by its crosstalk and ringing (up to 0.75 ns on the board with the probes'
-# ground leads, 2026-12-20), so known shifts are measured this way
-ISOLATED = {"period": 626, "ref_rise": 200, "ref_fall": 826, "a_rise": 400, "a_fall": 1026,
-            "b_rise": 600, "b_fall": 1226, "trigger": 16}
+
+
+def defaults(period):
+    """hrpwm_pkg's hrpwm_default_settings: fine steps of a period of period fast clocks."""
+    f = 2 * period
+    return {"period": period, "ref_rise": f // 8, "ref_fall": 5 * f // 8, "a_center": 3 * f // 8,
+            "a_duty": f // 4, "b_rise": 7 * f // 10, "b_fall": 8 * f // 10, "trigger": 16}
 
 
 # --- the board's registers -------------------------------------------------------------------------
@@ -63,24 +68,64 @@ def reg_read(name, n=1, board=BOARD):
         return json.load(r)["v"]
 
 
-def reg_write(settings, board=BOARD):
-    """Writes {name: value}; returns once a whole period has run with them (the harness takes
-    settings at a period start)."""
-    for name, value in settings.items():
-        req = urllib.request.Request(f"http://{board}/reg?a={BASE + REG[name]}&w={int(value)}",
-                                     method="POST", data=b"")
-        with urllib.request.urlopen(req, timeout=5) as r:
-            got = json.load(r)["v"][0]
-        if got != int(value) & 0xffffffff:
-            sys.exit(f"{name}: wrote {value}, reads {got}")
-    time.sleep(0.002)
+class Harness:
+    """The harness on the board: its build, its fast clock, and settings written as a whole."""
 
+    def __init__(self, board=BOARD):
+        self.board = board
+        v = reg_read("period", 13, board)
+        regs = dict(zip(REG, v))
+        if regs["build"] >> 16 != 0x4850 or regs["scheme"] != 1:
+            sys.exit(f"no scheme A HRPWM harness in the FPGA image (build {regs['build']:#x}, "
+                     f"scheme {regs['scheme']}): load a harness image")
+        self.build = {"outdelay_a": (regs["build"] >> 8) & 0xff, "outdelay_b": regs["build"] & 0xff,
+                      "fast_khz": regs["fast_khz"]}
+        self.fast_hz = regs["fast_khz"] * 1e3
+        self.step_ns = 0.5e9 / self.fast_hz                  # one fine step: half a fast clock
+        self.period = round(5.008e-6 * self.fast_hz)         # gen_peri.py's default, about 200 kHz
+        self.defaults = defaults(self.period)
 
-def harness_present(board=BOARD):
-    build = reg_read("build", board=board)[0]
-    if build >> 16 != 0x4850:
-        sys.exit(f"no HRPWM harness in the FPGA image (build register {build:#x}): load a harness image")
-    return {"outdelay_a": (build >> 8) & 0xff, "outdelay_b": build & 0xff}
+    def write(self, settings):
+        """Writes the settings (names of SETTINGS) and waits until the fast domain has taken them
+        and a whole period has run with them."""
+        before = reg_read("applied", board=self.board)[0]
+        for name in SETTINGS:
+            if name not in settings:
+                continue
+            req = urllib.request.Request(
+                f"http://{self.board}/reg?a={BASE + REG[name]}&w={int(settings[name])}", method="POST", data=b"")
+            with urllib.request.urlopen(req, timeout=5) as r:
+                got = json.load(r)["v"][0]
+            if got != int(settings[name]) & 0xffffffff:
+                sys.exit(f"{name}: wrote {settings[name]}, reads {got}")
+        t0 = time.time()
+        while reg_read("applied", board=self.board)[0] == before:
+            if time.time() - t0 > 2:
+                sys.exit("the harness did not take the settings (is its fast clock running?)")
+            time.sleep(0.001)
+        time.sleep(0.0002)
+
+    def settings(self):
+        return dict(zip(SETTINGS, reg_read("period", len(SETTINGS), board=self.board)))
+
+    def expect(self, s):
+        """Where each channel's rise and fall are, in seconds from the reference's rising edge, for
+        settings s (hrpwm_pkg's arithmetic)."""
+        f = 2 * s["period"]
+        step = self.step_ns * 1e-9
+        d = min(s["a_duty"], f - 1)
+        a_rise = (s["a_center"] - d // 2) % f
+        a_fall = (a_rise + d) % f
+        at = lambda fine: ((fine - s["ref_rise"]) % f) * step
+        return {"ref": (0.0, at(s["ref_fall"])), "a": (at(a_rise), at(a_fall)),
+                "b": (at(s["b_rise"]), at(s["b_fall"]))}
+
+    def at(self, **changes):
+        """The defaults with changes, a's center and duty as offsets from the defaults'."""
+        s = dict(self.defaults)
+        s["a_center"] += changes.get("center", 0)
+        s["a_duty"] += changes.get("duty", 0)
+        return s
 
 
 # --- the scope ---------------------------------------------------------------------------------------
@@ -213,7 +258,7 @@ def refine(v, fs, period, t0, chunks=16, bin_s=100e-12):
         ok = counts > 0
         tb = (np.arange(nb) + 0.5) * period / nb
         w = np.interp(tb, tb[ok], w[ok])
-        r = folded_edges(tb, w)[0]
+        r = nearest(folded_edges(tb, w)[0], period / 4, period)
         if r is None:
             return period, t0
         centres.append((0.5 * (i0 + i1) / fs - t0) / period)      # in periods
@@ -223,37 +268,71 @@ def refine(v, fs, period, t0, chunks=16, bin_s=100e-12):
 
 
 def folded_edges(tb, w):
-    """The mid-level crossings of a folded waveform: (rising times, falling times, low, high);
-    a direction with several crossings keeps its steepest."""
+    """The mid-level crossings of a folded waveform: (rising times, falling times, low, high), the
+    times as arrays (none: empty)."""
     lo, hi = np.percentile(w, [0.5, 99.5])
     if hi - lo < 0.5:
-        return None, None, lo, hi
+        return np.array([]), np.array([]), lo, hi
     w = np.convolve(w, np.ones(SMOOTH) / SMOOTH, mode="same")    # SMOOTH bins: 100 ps at 25 ps
     mid = 0.5 * (lo + hi)
     above = w > mid
     i = np.nonzero(above[1:] != above[:-1])[0]
     t = tb[i] + (mid - w[i]) / (w[i + 1] - w[i]) * (tb[1] - tb[0])
-    span = max(2, int(1e-9 / (tb[1] - tb[0])))                    # the slope over +-1 ns
-    slope = np.abs(w[np.minimum(i + span, len(w) - 1)] - w[np.maximum(i - span, 0)])
     rising = above[i + 1]
-    pick = lambda m: t[m][np.argmax(slope[m])] if m.any() else None
-    return pick(rising), pick(~rising), lo, hi
+    return t[rising], t[~rising], lo, hi
 
 
-def measure(scope, captures, keep_waves=False):
-    """Delays of a's and b's edges after the reference's, one value per capture:
-    {"a_rise": array (s), ...}, the mean period, the levels, and the last capture's folded
-    waveforms if asked."""
-    out = {k: [] for k in ("a_rise", "a_fall", "b_rise", "b_fall")}
+def nearest(times, target, period):
+    """The time of times nearest target around the period, None if there is none within 5 ns
+    (an edge is where the settings put it, to within the channels' skews)."""
+    if len(times) == 0:
+        return None
+    d = (times - target + period / 2) % period - period / 2
+    i = int(np.argmin(np.abs(d)))
+    return float(times[i]) if abs(d[i]) < 5e-9 else None
+
+
+def edge_width(tb, w, t_edge, lo, hi):
+    """The 20-80 % time of the folded waveform's edge at t_edge (s)."""
+    if t_edge is None:
+        return np.nan
+    dt = tb[1] - tb[0]
+    i = int(round(t_edge / dt))
+    span = int(8e-9 / dt)
+    seg = np.convolve(w, np.ones(SMOOTH) / SMOOTH, mode="same")[max(0, i - span):i + span]
+    t = tb[max(0, i - span):i + span]
+    if len(seg) < 4:
+        return np.nan
+    rising = seg[-1] > seg[0]
+    v = seg if rising else -seg
+    a, b = (lo + 0.2 * (hi - lo), lo + 0.8 * (hi - lo)) if rising else (-(lo + 0.8 * (hi - lo)), -(lo + 0.2 * (hi - lo)))
+    ta = t[np.argmax(v > a)]
+    tb_ = t[np.argmax(v > b)]
+    return tb_ - ta
+
+
+def measure(scope, captures, expect, keep_waves=False):
+    """Delays of a's and b's edges from the reference's, one value per capture:
+    {"a_rise": array (s), ..., "width_ref": ...}, the mean period, the levels, and the last
+    capture's folded waveforms and edges if asked. expect (Harness.expect) says where each edge
+    is from the reference's rising edge: each edge is the crossing nearest it."""
+    out = {k: [] for k in ("a_rise", "a_fall", "b_rise", "b_fall", "width_ref", "width_a", "width_b")}
     periods, levels, last = [], {}, None
     for _ in range(captures):
         data = scope.capture()
         tb, waves, period = fold(data, scope.fs)
         periods.append(period)
-        e = {ch: folded_edges(tb, w) for ch, w in waves.items()}
+        cross = {ch: folded_edges(tb, w) for ch, w in waves.items()}
+        ref_r = nearest(cross[2][0], period / 4, period)
+        e = {}
+        for ch, name in ((2, "ref"), (3, "a"), (4, "b")):
+            r_at, f_at = expect[name]
+            e[ch] = (None if ref_r is None else nearest(cross[ch][0], ref_r + r_at, period),
+                     None if ref_r is None else nearest(cross[ch][1], ref_r + f_at, period),
+                     cross[ch][2], cross[ch][3])
         ref_r, ref_f = e[2][0], e[2][1]
-        if ref_r is None or ref_f is None or abs(ref_r - period / 4) > 2e-9:
-            print(f"  a capture did not fold (reference edge at {ref_r}): left out", flush=True)
+        if ref_r is None or ref_f is None:
+            print("  a capture without the reference's edges where expected: left out", flush=True)
             ref_r = ref_f = np.nan
         wrap = lambda d: ((d + period / 2) % period) - period / 2
         for ch, name in ((3, "a"), (4, "b")):
@@ -261,12 +340,14 @@ def measure(scope, captures, keep_waves=False):
             out[name + "_rise"].append(wrap(r - ref_r) if r is not None else np.nan)
             out[name + "_fall"].append(wrap(f - ref_f) if f is not None else np.nan)
             if r is None or f is None:
-                print(f"  CH{ch}: no edge in the folded waveform", flush=True)
+                print(f"  CH{ch}: an edge not where expected in the folded waveform", flush=True)
+        for ch, name in ((2, "ref"), (3, "a"), (4, "b")):
+            out["width_" + name].append(edge_width(tb, waves[ch], e[ch][0], e[ch][2], e[ch][3]))
         for ch in CHANNELS:
-            levels.setdefault(ch, []).append(e[ch][2:])
+            levels.setdefault(ch, []).append(cross[ch][2:])
         if keep_waves:
-            last = (tb, waves)
-    out = {k: np.array(v) for k, v in out.items()}
+            last = (tb, waves, e)
+    out = {k: np.array(v, dtype=float) for k, v in out.items()}
     lv = {ch: np.mean(v, axis=0).tolist() for ch, v in levels.items()}
     return (out, float(np.mean(periods)), lv, last) if keep_waves else (out, float(np.mean(periods)), lv)
 
@@ -333,106 +414,82 @@ def save(d, name, result, arrays):
     np.savez(os.path.join(d, name + ".npz"), **arrays)
 
 
+def describe(h, scope, captures):
+    return (f"{h.fast_hz / 1e6:g} MHz fast clock, {h.step_ns * 1e3:g} ps steps · {scope.fs / 1e6:g} MS/s, "
+            f"{captures} x {scope.n / 2**20:g} M samples a point")
+
+
 def cmd_info(args):
-    names = list(REG)
-    values = reg_read(names[0], len(names), board=args.board)
-    for name, v in zip(names, values):
-        print(f"  {BASE + REG[name]}  {name:9s} {v:#x}" if name == "build" else f"  {BASE + REG[name]}  {name:9s} {v}")
+    values = reg_read("period", len(REG), board=args.board)
+    for name, v in zip(REG, values):
+        print(f"  {BASE + REG[name]}  {name:9s} {v:#x}" if name == "build" else
+              f"  {BASE + REG[name]}  {name:9s} {v}")
 
 
 def cmd_edges(args):
-    build = harness_present(args.board)
-    if args.isolated:
-        reg_write(ISOLATED, args.board)
+    h = Harness(args.board)
     scope = Scope(samples=args.samples)
     try:
-        d, period, levels = measure(scope, args.captures)
+        d, period, levels = measure(scope, args.captures, h.expect(h.settings()))
     finally:
         scope.close()
-    print(f"period {period * 1e9:.3f} ns, {scope.fs / 1e6:g} MS/s, x{scope.attenuation:g} probes, "
-          f"build {build}")
+    print(f"period {period * 1e9:.3f} ns, {scope.fs / 1e6:g} MS/s, x{scope.attenuation:g} probes, {h.build}")
     for ch, (lo, hi) in levels.items():
         print(f"  CH{ch} {CHANNELS[ch]:8s} {lo:+.2f} .. {hi:+.2f} V")
     for k, v in d.items():
         print_summary(k, summary(v))
 
 
-def run_point(scope, settings, captures, board):
-    reg_write(settings, board)
-    d, period, levels = measure(scope, captures)
+def run_point(h, scope, settings, captures):
+    h.write(settings)
+    d, period, levels = measure(scope, captures, h.expect(settings))
     return {k: summary(v) for k, v in d.items()}, d, period, levels
 
 
 def cmd_calibrate(args):
-    """Phase 0: every edge equal (the channels' skew, with their coupling), then with the channels'
-    edges apart (ISOLATED) a's edges shifted by known whole and half clocks (b fixed: the reference's
-    stability), each point measured twice in alternating order (repeatability)."""
-    build = harness_present(args.board)
+    """Known shifts of a's center (both edges), in fine steps and whole clocks, each point twice in
+    alternating order; b and the reference stay (the measurement's stability)."""
+    h = Harness(args.board)
     d = out_dir(args, "calibrate")
-    shifts = [0, 1, 2, -1, 0, 4, -2, 0]           # half clocks, 4 ns each; 0 three times
+    shifts = [0, 1, 2, -1, 0, 4, -2, 0, 8, 0]
     scope = Scope(samples=args.samples)
-    points = []
-    arrays = {}
+    points, arrays = [], {}
     try:
-        together, _, _, _ = run_point(scope, DEFAULTS, args.captures, args.board)
-        print("every edge equal (the defaults):")
-        for k in ("a_rise", "a_fall", "b_rise", "b_fall"):
-            print_summary(k, together[k])
         for rep in range(2):
             for s in shifts:
-                settings = dict(ISOLATED)
-                settings["a_rise"] = ISOLATED["a_rise"] + s
-                settings["a_fall"] = ISOLATED["a_fall"] + s
-                summ, raw, period, levels = run_point(scope, settings, args.captures, args.board)
-                points.append({"repeat": rep, "shift_half": s, "period_ns": period * 1e9, "levels": levels,
-                               **summ})
+                summ, raw, period, levels = run_point(h, scope, h.at(center=s), args.captures)
+                points.append({"repeat": rep, "shift": s, "period_ns": period * 1e9, **summ})
                 for k, v in raw.items():
                     arrays[f"r{rep}_s{s}_{k}_{len(points)}"] = v
-                print(f"repeat {rep}, a shifted {s:+d} half clocks ({s * HALF_NS:+.0f} ns):")
-                for k in ("a_rise", "a_fall", "b_rise", "b_fall"):
-                    print_summary(k, summ[k])
+                print(f"repeat {rep}, a's center {s:+d} steps ({s * h.step_ns:+.3f} ns): "
+                      f"rise {summ['a_rise']['mean_ns']:.4f}, fall {summ['a_fall']['mean_ns']:.4f} ns")
     finally:
-        reg_write(DEFAULTS, args.board)
+        h.write(h.defaults)
         scope.close()
-
-    # the shift read back: a's delay minus its delay at shift 0 (the mean of the zero points of the
-    # same repeat), against the shift asked for
-    result = {"build": build, "fs": scope.fs, "attenuation": scope.attenuation, "samples": scope.n,
-              "captures_per_point": args.captures, "together": together, "isolated": ISOLATED,
-              "points": points, "readback": []}
-    print("\nknown shifts read back (a's edges, against shift 0 of the same repeat):")
+    result = {"build": h.build, "step_ns": h.step_ns, "fs": scope.fs, "samples": scope.n,
+              "captures_per_point": args.captures, "points": points, "readback": [], "repeatability": {}}
+    print("\nknown shifts read back (against shift 0 of the same repeat):")
     for rep in range(2):
-        zero = [p for p in points if p["repeat"] == rep and p["shift_half"] == 0]
+        zero = [p for p in points if p["repeat"] == rep and p["shift"] == 0]
         for edge in ("a_rise", "a_fall"):
             z = np.mean([p[edge]["mean_ns"] for p in zero])
             for p in points:
-                if p["repeat"] != rep or p["shift_half"] == 0:
+                if p["repeat"] != rep or p["shift"] == 0:
                     continue
-                got = p[edge]["mean_ns"] - z
-                want = p["shift_half"] * HALF_NS
-                result["readback"].append({"repeat": rep, "edge": edge, "shift_half": p["shift_half"],
-                                           "want_ns": want, "got_ns": got, "error_ps": (got - want) * 1e3})
-                print(f"  repeat {rep} {edge}: {want:+6.1f} ns asked, {got:+9.4f} ns read, "
+                got, want = p[edge]["mean_ns"] - z, p["shift"] * h.step_ns
+                result["readback"].append({"repeat": rep, "edge": edge, "shift": p["shift"], "want_ns": want,
+                                           "got_ns": got, "error_ps": (got - want) * 1e3})
+                print(f"  repeat {rep} {edge}: {want:+7.3f} ns asked, {got:+8.4f} ns read, "
                       f"error {(got - want) * 1e3:+6.1f} ps")
-    # repeatability: the same setting measured at different times (all shift 0 points, and each
-    # shift's two repeats), the spread of the means
-    print("\nrepeatability (the same setting measured again):")
-    result["repeatability"] = {}
+    print("\nrepeatability (shift 0, every time it was measured):")
     for edge in ("a_rise", "a_fall", "b_rise", "b_fall"):
-        zeros = [p[edge]["mean_ns"] for p in points if p["shift_half"] == 0]
+        zeros = [p[edge]["mean_ns"] for p in points if p["shift"] == 0]
         spread = (max(zeros) - min(zeros)) * 1e3
-        result["repeatability"][edge] = {"zero_point_means_ns": zeros, "spread_ps": spread}
-        print(f"  {edge}: {len(zeros)} measurements at shift 0, spread {spread:.1f} ps")
-    print("\nskew, every edge equal: " + ", ".join(
-        f"{edge} {together[edge]['mean_ns']:+.4f} ns" for edge in ("a_rise", "a_fall", "b_rise", "b_fall")))
-    print("skew, edges apart (less the 800 / 1600 ns between them): " + ", ".join(
-        f"{edge} {np.mean([p[edge]['mean_ns'] for p in points if p['shift_half'] == 0]) - off:+.4f} ns"
-        for edge, off in (("a_rise", 800), ("a_fall", 800), ("b_rise", 1600), ("b_fall", 1600))))
+        result["repeatability"][edge] = {"means_ns": zeros, "spread_ps": spread}
+        print(f"  {edge}: {len(zeros)} measurements, spread {spread:.1f} ps")
     save(d, "calibrate", result, arrays)
 
-    plt, fig, ax = styled("HRPWM phase 0: known shifts read back",
-                          f"channel a against the reference · {scope.fs / 1e6:g} MS/s · "
-                          f"{args.captures} captures of {scope.n} samples per point")
+    plt, fig, ax = styled("Known shifts of channel a read back", describe(h, scope, args.captures))
     for edge, marker in (("a_rise", "o"), ("a_fall", "s")):
         rb = [r for r in result["readback"] if r["edge"] == edge]
         ax.plot([r["want_ns"] for r in rb], [r["error_ps"] for r in rb], marker, color=COL["a"],
@@ -449,87 +506,183 @@ def cmd_calibrate(args):
 
 
 def cmd_sweep(args):
-    build = harness_present(args.board)
-    d = out_dir(args, "sweep_" + args.ch)
+    """a's center (both edges move a step each code) or duty (rise and fall take turns) over codes,
+    offsets from the defaults; each edge's position against its fit line: step, DNL, INL."""
+    h = Harness(args.board)
+    d = out_dir(args, f"sweep_{args.what}")
     start, stop = (int(x) for x in args.codes.split(":"))
-    codes = list(range(start, stop))
+    codes = np.arange(start, stop)
     scope = Scope(samples=args.samples)
     points, arrays = [], {}
     try:
         for c in codes:
-            settings = dict(DEFAULTS)
-            settings[args.ch + "_rise"] = DEFAULTS[args.ch + "_rise"] + c
-            settings[args.ch + "_fall"] = DEFAULTS[args.ch + "_fall"] + c
-            summ, raw, period, levels = run_point(scope, settings, args.captures, args.board)
-            points.append({"code": c, "period_ns": period * 1e9, **summ})
-            for k in (args.ch + "_rise", args.ch + "_fall"):
-                arrays[f"c{c}_{k}"] = raw[k]
-            print(f"code {c:+d}: rise {summ[args.ch + '_rise']['mean_ns']:.4f} ns, "
-                  f"fall {summ[args.ch + '_fall']['mean_ns']:.4f} ns")
+            summ, raw, period, levels = run_point(h, scope, h.at(**{args.what: int(c)}), args.captures)
+            points.append({"code": int(c), "period_ns": period * 1e9, **summ})
+            for k, v in raw.items():
+                arrays[f"c{c}_{k}"] = v
+            print(f"{args.what} {c:+d}: rise {summ['a_rise']['mean_ns']:9.4f} ns, fall {summ['a_fall']['mean_ns']:9.4f} ns "
+                  f"(+- {summ['a_rise']['sem_ns'] * 1e3:.1f}, {summ['a_fall']['sem_ns'] * 1e3:.1f} ps), "
+                  f"width a {summ['width_a']['mean_ns']:.3f} ns", flush=True)
     finally:
-        reg_write(DEFAULTS, args.board)
+        h.write(h.defaults)
         scope.close()
-    result = {"build": build, "channel": args.ch, "step_ns": HALF_NS, "points": points}
+
+    # the edges' ideal positions: center code c moves both edges c steps; duty code c moves the
+    # rise by -floor((D0 + c) / 2) and the fall by +ceil(...) relative to the defaults' D0
+    d0 = h.defaults["a_duty"]
+    if args.what == "center":
+        ideal = {"rise": codes.astype(float), "fall": codes.astype(float)}
+    else:
+        ideal = {"rise": -((d0 + codes) // 2 - d0 // 2).astype(float),
+                 "fall": ((d0 + codes) - (d0 + codes) // 2 - (d0 - d0 // 2)).astype(float)}
+    result = {"build": h.build, "what": args.what, "step_ns": h.step_ns, "codes": codes.tolist(),
+              "points": points}
     for edge in ("rise", "fall"):
-        m = np.array([p[f"{args.ch}_{edge}"]["mean_ns"] for p in points])
-        fit = np.polyfit(codes, m, 1)
-        steps = np.diff(m)
-        inl = m - np.polyval(fit, codes)
-        result[edge] = {"step_fit_ns": fit[0], "dnl_steps": (steps / fit[0] - 1).tolist(),
-                        "inl_steps": (inl / fit[0]).tolist()}
-        print(f"{edge}: step {fit[0]:.4f} ns, DNL {np.abs(steps / fit[0] - 1).max():.3f}, "
-              f"INL {np.abs(inl / fit[0]).max():.3f} steps")
+        m = np.array([p[f"a_{edge}"]["mean_ns"] for p in points])
+        sem = np.array([p[f"a_{edge}"]["sem_ns"] for p in points])
+        x = ideal[edge]
+        moving = np.ptp(x) > 0
+        if moving:
+            slope, offset = np.polyfit(x, m, 1)
+            inl = (m - (offset + slope * x)) / slope
+            # DNL over the codes where this edge moves
+            dx = np.diff(x)
+            dm = np.diff(m)
+            dnl = np.where(dx != 0, dm / np.where(dx == 0, 1, dx) / slope - 1, np.nan)
+        else:
+            slope, offset, inl, dnl = np.nan, float(np.mean(m)), (m - np.mean(m)) / h.step_ns, np.full(len(m) - 1, np.nan)
+        result[edge] = {"mean_ns": m.tolist(), "sem_ns": sem.tolist(), "ideal_steps": x.tolist(),
+                        "step_fit_ns": float(slope), "inl_steps": inl.tolist(), "dnl_steps": dnl.tolist()}
+        if moving:
+            print(f"{edge}: step {slope * 1e3:.1f} ps ({h.step_ns * 1e3:.1f} asked), "
+                  f"DNL {np.nanmin(dnl):+.3f} .. {np.nanmax(dnl):+.3f}, INL {inl.min():+.3f} .. {inl.max():+.3f} steps")
+        else:
+            print(f"{edge}: does not move, spread {np.ptp(m) * 1e3:.1f} ps")
     save(d, "sweep", result, arrays)
+
+    sub = describe(h, scope, args.captures)
+    what = "center" if args.what == "center" else "duty"
+    # 1: each edge against its ideal position (residual)
+    plt, fig, ax = styled(f"Channel a's edges against the ideal, {what} sweep", sub)
+    for edge, marker in (("rise", "o"), ("fall", "s")):
+        r = result[edge]
+        y = np.array(r["inl_steps"]) * h.step_ns * 1e3 if not np.isnan(r["step_fit_ns"]) else \
+            (np.array(r["mean_ns"]) - np.mean(r["mean_ns"])) * 1e3
+        ax.errorbar(codes, y, yerr=np.array(r["sem_ns"]) * 1e3, fmt=marker + "-", color=COL["a"], linewidth=1,
+                    markerfacecolor="none" if edge == "fall" else COL["a"], label=f"{edge} (INL)")
+    ax.axhline(0, color=INK2, linewidth=0.8)
+    ax.set_xlabel(f"{what} code (fine steps from the default)")
+    ax.set_ylabel("position - fit line (ps)")
+    legend(ax)
+    fig.tight_layout()
+    fig.savefig(os.path.join(d, "inl.png"), facecolor=SURFACE, dpi=150)
+    # 2: the step between codes
+    plt, fig, ax = styled(f"Channel a's step from code to code, {what} sweep", sub)
+    for edge, marker in (("rise", "o"), ("fall", "s")):
+        m = np.array(result[edge]["mean_ns"])
+        dm = np.diff(m) * 1e3
+        dx = np.diff(np.array(result[edge]["ideal_steps"]))
+        sel = dx != 0
+        ax.plot((codes[:-1] + 0.5)[sel], (dm / np.where(dx == 0, 1, dx))[sel], marker, color=COL["a"],
+                markerfacecolor="none" if edge == "fall" else COL["a"], label=edge)
+    ax.axhline(h.step_ns * 1e3, color=INK2, linewidth=0.8, linestyle=(0, (4, 3)))
+    ax.set_xlabel(f"between {what} codes")
+    ax.set_ylabel("step (ps)")
+    legend(ax)
+    fig.tight_layout()
+    fig.savefig(os.path.join(d, "steps.png"), facecolor=SURFACE, dpi=150)
     print("saved", d)
 
 
-def cmd_waves(args):
-    harness_present(args.board)
-    d = out_dir(args, "waves")
-    settings = dict(DEFAULTS)
-    settings["a_rise"] += args.shift
-    settings["a_fall"] += args.shift
-    reg_write(settings, args.board)
-    scope = Scope(samples=args.samples)
-    try:
-        _, period, levels, (tb, waves) = measure(scope, 1, keep_waves=True)
-    finally:
-        reg_write(DEFAULTS, args.board)
-        scope.close()
-    e = folded_edges(tb, waves[2])
-    np.savez(os.path.join(d, "waves.npz"), t=tb, period=period, **{f"ch{c}": w for c, w in waves.items()})
-    for edge, t_ref in (("rising", e[0]), ("falling", e[1])):
-        plt, fig, ax = styled(f"Folded waveforms around the reference's {edge} edge",
-                              f"a shifted {args.shift * HALF_NS:+g} ns · one capture of {scope.n} samples at "
-                              f"{scope.fs / 1e6:g} MS/s · {BIN_S * 1e12:g} ps bins")
-        x = ((tb - t_ref + period / 2) % period - period / 2) * 1e9
-        order = np.argsort(x)
+def plot_waves(d, h, scope, period, tb, waves, e, title_extra):
+    for edge, idx in (("rising", 0), ("falling", 1)):
+        plt, fig, ax = styled(f"Folded waveforms at the {edge} edges, each channel around its own edge",
+                              f"{title_extra} · {describe(h, scope, 1)} · {BIN_S * 1e12:g} ps bins")
         for ch in (2, 3, 4):
+            t_edge = e[ch][idx]
+            if t_edge is None:
+                continue
+            x = ((tb - t_edge + period / 2) % period - period / 2) * 1e9
+            order = np.argsort(x)
             ax.plot(x[order], waves[ch][order], color=COL[CHANNELS[ch]], linewidth=1, label=CHANNELS[ch])
-        ax.set_xlim(-15, 30)
-        ax.set_xlabel(f"time from the reference's {edge} edge (ns)")
+        ax.set_xlim(-10, 25)
+        ax.set_xlabel(f"time from the channel's own {edge} edge (ns)")
         ax.set_ylabel(f"V at the probe tip (x{scope.attenuation:g})")
         legend(ax)
         fig.tight_layout()
         fig.savefig(os.path.join(d, f"waves_{edge}.png"), facecolor=SURFACE, dpi=150)
+
+
+def cmd_waves(args):
+    h = Harness(args.board)
+    d = out_dir(args, "waves")
+    settings = h.at(center=args.shift)
+    h.write(settings)
+    scope = Scope(samples=args.samples)
+    try:
+        _, period, levels, (tb, waves, e) = measure(scope, 1, h.expect(settings), keep_waves=True)
+    finally:
+        h.write(h.defaults)
+        scope.close()
+    np.savez(os.path.join(d, "waves.npz"), t=tb, period=period, **{f"ch{c}": w for c, w in waves.items()})
+    plot_waves(d, h, scope, period, tb, waves, e, f"a's center {args.shift:+d} steps")
+    print("saved", d)
+
+
+def cmd_steps(args):
+    """a's rising edge folded at several center codes, drawn against the reference's rising edge:
+    the fine steps as the scope sees them."""
+    h = Harness(args.board)
+    d = out_dir(args, "steps")
+    start, stop = (int(x) for x in args.codes.split(":"))
+    scope = Scope(samples=args.samples)
+    curves = {}
+    try:
+        for c in range(start, stop):
+            settings = h.at(center=c)
+            h.write(settings)
+            _, period, levels, (tb, waves, e) = measure(scope, 1, h.expect(settings), keep_waves=True)
+            curves[c] = (tb, waves[3], e[2][0], period, e[3][0])
+    finally:
+        h.write(h.defaults)
+        scope.close()
+    plt, fig, ax = styled("Channel a's rising edge at successive center codes",
+                          f"one capture each, against the reference · {describe(h, scope, 1)}")
+    import matplotlib.colors as mc
+    base = np.array(mc.to_rgb(COL["a"]))
+    first = min(curves)
+    offset = None
+    for i, (c, (tb, w, t_ref, period, t_a)) in enumerate(sorted(curves.items())):
+        x = ((tb - t_ref + period / 2) % period - period / 2) * 1e9
+        if offset is None:
+            offset = ((t_a - t_ref + period / 2) % period - period / 2) * 1e9
+        order = np.argsort(x)
+        shade = 0.45 + 0.55 * i / max(1, len(curves) - 1)
+        ax.plot(x[order] - offset, w[order], color=base * shade, linewidth=1, label=f"code {c:+d}")
+    ax.set_xlim(-4, 4 + (stop - start) * h.step_ns)
+    ax.set_xlabel(f"time from code {first:+d}'s edge (ns)")
+    ax.set_ylabel(f"V at the probe tip (x{scope.attenuation:g})")
+    legend(ax)
+    fig.tight_layout()
+    fig.savefig(os.path.join(d, "steps_overlay.png"), facecolor=SURFACE, dpi=150)
+    np.savez(os.path.join(d, "steps.npz"), **{f"c{c}_ch3": v[1] for c, v in curves.items()},
+             **{f"c{c}_t": v[0] for c, v in curves.items()})
     print("saved", d)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=("info", "edges", "calibrate", "sweep", "waves"))
-    ap.add_argument("--shift", type=int, default=0, help="waves: a's shift in half clocks")
-    ap.add_argument("--isolated", action="store_true",
-                    help="edges: set the channels' edges apart first (ISOLATED; reported delays include its 800 / 1600 ns)")
+    ap.add_argument("command", choices=("info", "edges", "calibrate", "sweep", "waves", "steps"))
     ap.add_argument("--board", default=BOARD)
     ap.add_argument("--captures", type=int, default=8, help="captures per point")
     ap.add_argument("--samples", type=int, default=2 ** 21, help="samples per capture")
-    ap.add_argument("--ch", choices=("a", "b"), default="a")
-    ap.add_argument("--codes", default="-4:5", help="sweep codes start:stop (half clocks)")
+    ap.add_argument("--what", choices=("center", "duty"), default="center", help="sweep: what moves")
+    ap.add_argument("--codes", default="-8:9", help="sweep, steps: codes start:stop (fine steps)")
+    ap.add_argument("--shift", type=int, default=0, help="waves: a's center in fine steps from the default")
     ap.add_argument("--out")
     args = ap.parse_args()
     {"info": cmd_info, "edges": cmd_edges, "calibrate": cmd_calibrate, "sweep": cmd_sweep,
-     "waves": cmd_waves}[args.command](args)
+     "waves": cmd_waves, "steps": cmd_steps}[args.command](args)
 
 
 if __name__ == "__main__":

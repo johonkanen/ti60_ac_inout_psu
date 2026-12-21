@@ -3,40 +3,47 @@ library ieee;
     use ieee.numeric_std.all;
 
     use work.fpga_interconnect_pkg.all;
+    use work.hrpwm_pkg.all;
 
 -- The high-resolution PWM test harness (docs/hrpwm_plan.md): outputs on the four scope probes
--- whose edges the software places from the register bus, for measuring how finely an edge
--- can be placed. Phase 0, the measurement's calibration: one carrier of period clocks and
--- three DDIO channels (ddio_edge_channel) in half clock steps, 4 ns at 125 MHz:
---   ref  the reference edge, unmodulated (CH2)
---   a    the channel under test (CH3)
---   b    a second one, with a build-time output delay (OUTDELAY, g_outdelay_b) (CH4)
--- and a trigger high for the first trigger clocks of each period (CH1). Settings written
--- take effect at the next period start.
+-- whose edges the software places from the register bus, for measuring how finely an edge can
+-- be placed. Scheme A: everything that switches runs in a fast clock domain (hrpwm_fast_core)
+-- through DDIO output registers, so an edge is placed in fine steps of half a fast clock:
+--   trigger  high for the first trigger fast clocks of each period (CH1)
+--   ref      the reference edge, unmodulated (CH2)
+--   a        the PWM under test: symmetric around its center (hrpwm_pkg) (CH3)
+--   b        a second channel, with a build-time output delay (OUTDELAY, g_outdelay_b) (CH4)
+-- The registers are on the bus clock; their edges are worked out here and cross to the fast
+-- domain whole, taken there at a period start (applied counts them).
 --
--- register map, offsets from g_base_address
---   0  RW period in clocks, 4..65535 (626: 5.008 us at 125 MHz, 199.68 kHz: not a whole
---         number of the scope's 10 ns samples, so its edges move across them)
---   1  RW ref rise, half clocks (200)
---   2  RW ref fall, half clocks (826)
---   3  RW a rise (200)
---   4  RW a fall (826)
---   5  RW b rise (200)
---   6  RW b fall (826)
---   7  RW trigger clocks (16)
+-- register map, offsets from g_base_address (fine steps: half fast clocks)
+--   0  RW period in fast clocks, 8 .. 8191 (g_default_period)
+--   1  RW ref rise, fine steps        (period / 4: 1/8 of the period)
+--   2  RW ref fall                    (5/8)
+--   3  RW a center                    (3/8)
+--   4  RW a duty, fine steps          (a quarter of the period)
+--   5  RW b rise                      (7/10)
+--   6  RW b fall                      (8/10)
+--   7  RW trigger fast clocks         (16)
 --   8  R  build: 0x4850 ("HP") << 16 | OUTDELAY of a << 8 | OUTDELAY of b
---   9  R  periods since power-up, the low 32 bits (to see a setting has taken effect)
+--   9  R  periods since power-up, the low 32 bits
+--   10 R  the fast clock in kHz (g_fast_khz)
+--   11 R  the scheme: 1, DDIO at the fast clock
+--   12 R  settings applied: counts each set of settings the fast domain took
 entity hrpwm_harness is
     generic(
-        g_base_address : natural := 1400;
-        g_outdelay_a   : natural range 0 to 255 := 0;
-        g_outdelay_b   : natural range 0 to 255 := 0
+        g_base_address   : natural := 1400;
+        g_outdelay_a     : natural range 0 to 255 := 0;
+        g_outdelay_b     : natural range 0 to 255 := 0;
+        g_fast_khz       : natural := 125_000;
+        g_default_period : natural := 626
     );
     port(
-        clock   : in std_logic;
-        bus_in  : in fpga_interconnect_record;
-        bus_out : out fpga_interconnect_record;
-        trigger : out std_logic;
+        clock      : in std_logic;
+        fast_clock : in std_logic;
+        bus_in     : in fpga_interconnect_record;
+        bus_out    : out fpga_interconnect_record;
+        trigger    : out std_logic;
         ref_hi, ref_lo : out std_logic;
         a_hi, a_lo     : out std_logic;
         b_hi, b_lo     : out std_logic
@@ -50,86 +57,120 @@ architecture rtl of hrpwm_harness is
         return std_logic_vector(to_unsigned(n, 32));
     end function;
 
-    function low17(v : std_logic_vector) return natural is
+    function value(v : std_logic_vector) return natural is
     begin
         return to_integer(unsigned(v(16 downto 0)));
     end function;
 
-    signal period_r   : std_logic_vector(31 downto 0) := to_slv(626);
-    signal ref_rise_r : std_logic_vector(31 downto 0) := to_slv(200);
-    signal ref_fall_r : std_logic_vector(31 downto 0) := to_slv(826);
-    signal a_rise_r   : std_logic_vector(31 downto 0) := to_slv(200);
-    signal a_fall_r   : std_logic_vector(31 downto 0) := to_slv(826);
-    signal b_rise_r   : std_logic_vector(31 downto 0) := to_slv(200);
-    signal b_fall_r   : std_logic_vector(31 downto 0) := to_slv(826);
-    signal trigger_r  : std_logic_vector(31 downto 0) := to_slv(16);
+    constant defaults : hrpwm_settings := hrpwm_default_settings(g_default_period);
+
+    signal period_r   : std_logic_vector(31 downto 0) := to_slv(defaults.period);
+    signal ref_rise_r : std_logic_vector(31 downto 0) := to_slv(defaults.ref_rise);
+    signal ref_fall_r : std_logic_vector(31 downto 0) := to_slv(defaults.ref_fall);
+    signal a_center_r : std_logic_vector(31 downto 0) := to_slv(defaults.a_center);
+    signal a_duty_r   : std_logic_vector(31 downto 0) := to_slv(defaults.a_duty);
+    signal b_rise_r   : std_logic_vector(31 downto 0) := to_slv(defaults.b_rise);
+    signal b_fall_r   : std_logic_vector(31 downto 0) := to_slv(defaults.b_fall);
+    signal trigger_r  : std_logic_vector(31 downto 0) := to_slv(defaults.trigger);
 
     constant build_word : std_logic_vector(31 downto 0) :=
         x"4850" & std_logic_vector(to_unsigned(g_outdelay_a, 8)) & std_logic_vector(to_unsigned(g_outdelay_b, 8));
 
-    signal count       : natural range 0 to 2**16 - 1 := 0;
-    signal period      : natural range 4 to 2**16 - 1 := 626;
-    signal trigger_len : natural range 0 to 2**16 - 1 := 16;
-    signal periods     : unsigned(31 downto 0) := (others => '0');
-    signal trigger_out : std_logic := '0';
-    signal ref_rise, ref_fall, a_rise, a_fall, b_rise, b_fall : natural range 0 to 2**17 - 1;
+    signal settings : hrpwm_settings := defaults;
+    signal computed : hrpwm_edges := hrpwm_default_edges(g_default_period);
+    signal staging  : hrpwm_edges := hrpwm_default_edges(g_default_period);
+    -- a write starts settle: the edges are worked out a clock after the registers and staged
+    -- once settle has run out with no other write, so a burst of writes crosses as one
+    signal settle   : natural range 0 to 3 := 0;
+    signal pending  : boolean := false;
+    signal staged   : boolean := false;
+    signal request  : std_logic := '0';
+    signal ack, ack_meta, ack_sync, ack_seen : std_logic := '0';
+    signal toggle, toggle_meta, toggle_sync, toggle_seen : std_logic := '0';
+    signal periods  : unsigned(31 downto 0) := (others => '0');
+    signal applied  : unsigned(31 downto 0) := (others => '0');
 
 begin
 
-    trigger <= trigger_out;
-
     process(clock)
-        variable p : natural range 0 to 2**16 - 1;
+        variable written : boolean;
     begin
         if rising_edge(clock) then
             init_bus(bus_out);
             connect_data_to_address(bus_in, bus_out, g_base_address + 0, period_r);
             connect_data_to_address(bus_in, bus_out, g_base_address + 1, ref_rise_r);
             connect_data_to_address(bus_in, bus_out, g_base_address + 2, ref_fall_r);
-            connect_data_to_address(bus_in, bus_out, g_base_address + 3, a_rise_r);
-            connect_data_to_address(bus_in, bus_out, g_base_address + 4, a_fall_r);
+            connect_data_to_address(bus_in, bus_out, g_base_address + 3, a_center_r);
+            connect_data_to_address(bus_in, bus_out, g_base_address + 4, a_duty_r);
             connect_data_to_address(bus_in, bus_out, g_base_address + 5, b_rise_r);
             connect_data_to_address(bus_in, bus_out, g_base_address + 6, b_fall_r);
             connect_data_to_address(bus_in, bus_out, g_base_address + 7, trigger_r);
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 8, build_word);
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 9, std_logic_vector(periods));
+            connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 10, to_slv(g_fast_khz));
+            connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 11, to_slv(1));
+            connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 12, std_logic_vector(applied));
 
-            -- the carrier: the period and the trigger's length taken at its end
-            if count < period - 1 then
-                count <= count + 1;
-            else
-                count   <= 0;
-                periods <= periods + 1;
-                p := to_integer(unsigned(period_r(15 downto 0)));
-                if p >= 4 then
-                    period <= p;
+            written := false;
+            for r in 0 to 7 loop
+                if write_to_address_is_requested(bus_in, g_base_address + r) then
+                    written := true;
                 end if;
-                trigger_len <= to_integer(unsigned(trigger_r(15 downto 0)));
+            end loop;
+
+            settings <= (period => value(period_r), ref_rise => value(ref_rise_r),
+                         ref_fall => value(ref_fall_r), a_center => value(a_center_r),
+                         a_duty => value(a_duty_r), b_rise => value(b_rise_r),
+                         b_fall => value(b_fall_r), trigger => value(trigger_r));
+            computed <= hrpwm_edges_of(settings);
+
+            if written then
+                settle  <= 3;
+                pending <= true;
+            elsif settle > 0 then
+                settle <= settle - 1;
+            elsif pending and request = ack_sync and not staged then
+                staging <= computed;
+                staged  <= true;
+                pending <= false;
+            end if;
+            -- the request a bus clock after staging: staging has settled before the fast domain
+            -- can see the request
+            if staged then
+                request <= not request;
+                staged  <= false;
             end if;
 
-            if count < trigger_len then
-                trigger_out <= '1';
-            else
-                trigger_out <= '0';
+            ack_meta <= ack;
+            ack_sync <= ack_meta;
+            ack_seen <= ack_sync;
+            if ack_sync /= ack_seen then
+                applied <= applied + 1;
+            end if;
+            toggle_meta <= toggle;
+            toggle_sync <= toggle_meta;
+            toggle_seen <= toggle_sync;
+            if toggle_sync /= toggle_seen then
+                periods <= periods + 1;
             end if;
         end if;
     end process;
 
-    ref_rise <= low17(ref_rise_r);
-    ref_fall <= low17(ref_fall_r);
-    a_rise   <= low17(a_rise_r);
-    a_fall   <= low17(a_fall_r);
-    b_rise   <= low17(b_rise_r);
-    b_fall   <= low17(b_fall_r);
-
-    -- the trigger above is one clock behind count, as the channels' HI/LO bits are
-    u_ref : entity work.ddio_edge_channel
-    port map(clock, count, ref_rise, ref_fall, ref_hi, ref_lo);
-
-    u_a : entity work.ddio_edge_channel
-    port map(clock, count, a_rise, a_fall, a_hi, a_lo);
-
-    u_b : entity work.ddio_edge_channel
-    port map(clock, count, b_rise, b_fall, b_hi, b_lo);
+    u_fast : entity work.hrpwm_fast_core
+    generic map(g_default => hrpwm_default_edges(g_default_period))
+    port map(
+        clock          => fast_clock
+        ,staging       => staging
+        ,request       => request
+        ,acknowledge   => ack
+        ,period_toggle => toggle
+        ,trigger       => trigger
+        ,ref_hi        => ref_hi
+        ,ref_lo        => ref_lo
+        ,a_hi          => a_hi
+        ,a_lo          => a_lo
+        ,b_hi          => b_hi
+        ,b_lo          => b_lo
+    );
 
 end architecture rtl;

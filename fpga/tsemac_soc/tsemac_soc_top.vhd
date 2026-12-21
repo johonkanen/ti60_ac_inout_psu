@@ -128,6 +128,12 @@ entity tsemac_soc_top is
         -- the HRPWM harness: CH1 trigger (GPIOR_24), CH2 reference (lcd_sck's GPIOR_N_13),
         -- CH3 channel a (lcd_led's GPIOR_P_16), CH4 channel b (touch_clk's GPIOR_P_18)
         ;hrpwm_trigger : out std_logic
+        -- its fast clock: PLL_BR0 on io_tseClk / 2 (hrpwm_pll_ref, a register: a PLL output
+        -- clock may not drive logic or a PLL's core reference itself)
+        ;hrpwm_fast_clk   : in std_logic
+        ;hrpwm_pll_locked : in std_logic
+        ;hrpwm_pll_ref    : out std_logic
+        ;hrpwm_pll_feedback : in std_logic   -- its CLKOUT1, the PLL's core feedback, unused here
         ;hrpwm_ref_HI, hrpwm_ref_LO : out std_logic
         ;hrpwm_a_HI, hrpwm_a_LO     : out std_logic
         ;hrpwm_b_HI, hrpwm_b_LO     : out std_logic
@@ -229,6 +235,7 @@ architecture rtl of tsemac_soc_top is
     signal touch_stop           : boolean;
     signal bus_from_sequencer   : fpga_interconnect_record := init_fpga_interconnect;
     signal bus_from_hrpwm       : fpga_interconnect_record := init_fpga_interconnect;
+    signal hrpwm_ref_toggle     : std_logic := '0';
     signal lcd_sck, lcd_led, touch_clk : std_logic;   -- their pins are the HRPWM harness's
     signal seq_gates_on, gates_all_on, seq_clear_trip, seq_dhb_start, seq_output_arm, seq_stop : boolean;
     signal seq_boost_start, seq_dhb_hold, seq_output_stop, boost_at_reference : boolean;
@@ -382,11 +389,21 @@ begin
                        and bus_from_lcd and bus_from_touch and bus_from_version
                        and bus_from_sequencer and bus_from_hrpwm;
 ------------------------------------------------------------------------
+    process(io_tseClk)
+    begin
+        if rising_edge(io_tseClk) then
+            hrpwm_ref_toggle <= not hrpwm_ref_toggle;
+        end if;
+    end process;
+    hrpwm_pll_ref <= hrpwm_ref_toggle;
+
     u_hrpwm : entity work.hrpwm_harness
     generic map(g_base_address => hrpwm_registers.base, g_outdelay_a => hrpwm_outdelay_a,
-                g_outdelay_b => hrpwm_outdelay_b)
+                g_outdelay_b => hrpwm_outdelay_b, g_fast_khz => hrpwm_fast_khz,
+                g_default_period => hrpwm_default_period)
     port map(
         clock    => io_tseClk
+        ,fast_clock => hrpwm_fast_clk
         ,bus_in  => bus_to_slaves
         ,bus_out => bus_from_hrpwm
         ,trigger => hrpwm_trigger

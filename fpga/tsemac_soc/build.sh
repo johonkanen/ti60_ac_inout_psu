@@ -47,9 +47,12 @@ make_project() {
         "    constant image_git_hash  : natural := 16#$hash#;" \
         "    constant image_git_dirty : natural := $dirty;" \
         "end package image_role_pkg;" > "image_role_pkg_$role.vhd"
+    # the constraints, with the HRPWM harness's fast clock (hrpwm.sdc, from gen_peri.py)
+    cat tsemac_soc.sdc hrpwm.sdc > "tsemac_soc_$role.sdc"
     sed -e "s/name=\"tsemac_soc\"/name=\"tsemac_soc_$role\"/" \
         -e "s/\"image_role_pkg.vhd\"/\"image_role_pkg_$role.vhd\"/" \
         -e "s/\"tsemac_soc.peri.xml\"/\"tsemac_soc_$role.peri.xml\"/g" \
+        -e "s/\"tsemac_soc.sdc\"/\"tsemac_soc_$role.sdc\"/" \
         -e "s/value=\"work_\(syn\|pnr\|dbg\)\"/value=\"work_\1_$role\"/" \
         tsemac_soc.xml > "tsemac_soc_$role.xml"
 }
