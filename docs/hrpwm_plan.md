@@ -414,14 +414,46 @@ On the board (8 captures of 2 M samples a point):
   image after 92; CRC 835ca430, it confirmed itself; registers read 1 GHz, period 5008), not
   measured yet.
 
-### Where phase 1 stopped (2026-12-20)
+- **1000 MHz (500 ps steps), 2026-12-21** (`*_sweep_duty_1000MHz`, `*_sweep_center_1000MHz`, plots
+  `linearity_width.png` / `linearity_edges.png` from `scripts/plot_linearity.py`): the falling edge
+  is clean, step 500.0 ps, INL -32..+28 ps, DNL -49..+43 ps. The rising edge's mean step is right
+  (500.3..500.5 ps) but some positions are off by 100..334 ps (center codes -15, -9, -3, -1, 0,
+  +13; error bars about +-10 ps), and the same position is the worst in both sweeps (center -1
+  = duty 2 and 3: fine position 2503), so it is reproducible and tied to where the rise sits. The
+  folded edges are single steps, not a mixture of two positions (`*_steps` of 2026-12-21: codes
+  -2 and -1 almost coincide). Not explained yet. Candidates: the fast domain's 65 ps slack at 1 GHz
+  (the same sweep on the 800 MHz image, 264 ps slack, would tell), the DDIO's LO half on the
+  rising edge (most bad codes are odd), crosstalk. Pulse width (duty sweep): gain 1.0004, INL
+  -89..+339 ps, i.e. set by the rising edge's bad codes.
+- **800 MHz (625 ps steps), 2026-12-21**, rebuilt from the committed design (fast domain setup
+  slack 303 ps), the same sweeps (`*_sweep_duty_800MHz`, `*_sweep_center_800MHz`): the rising
+  edge's bad codes are gone. Pulse width: gain 1.0002, INL -23..+24 ps, each step 597..658 ps
+  (DNL -0.044..+0.052 steps). Edges: rise step 625.0 ps, INL -18..+13 ps, DNL -27..+22 ps; fall
+  step 625.1 ps, INL -48..+26 ps (one code, -6), DNL -56..+58 ps with an every-other-code
+  sawtooth of about +-20 ps: the DDIO halves on the falling edge, as phase 0 saw at 125 MHz.
+  So the 1 GHz rising-edge errors come with the thin margin there (65 ps of slack against 303):
+  **800 MHz is scheme A's usable top on this board, 625 ps steps**; 1 GHz builds and runs but is
+  not trustworthy. (Why only the rising edge at 1 GHz is not known.)
+- The first capture after the scope opens is still broader than the rest (one is already thrown
+  away): visible as code 0 / code -3 in the `steps` overlays. Throw away more, or wait longer.
+
+### Where phase 1 stopped (2026-12-20; 1 GHz measured 2026-12-21)
+
+- 2026-12-21: the PC's USB Ethernet adapter (ASIX, usbipd bus 1-17) is attached to WSL as the
+  board's link (192.168.20.25 on its interface there), not to Windows' "Ethernet 3". After it
+  dropped out and was replugged, WSL got a new interface (eth1) and the address had to be moved
+  to it by hand (`sudo ip addr flush dev <old>; sudo ip link set eth1 up; sudo ip addr add
+  192.168.20.25/24 dev eth1`). With the link down at power-up the application image cannot
+  confirm itself and falls back to golden; after a fallback the board needs a power cycle to
+  load an application image again.
+- Done: the same sweeps at 800 MHz (clean, above). The board now runs the 800 MHz harness image
+  (CRC c59c488e). Next: phase 2 (serializer), or the groundwork for phase 3's hand-placed delay
+  line (.placeloc, partitions, Efx.CompArts hooks: no skill exists for it yet).
 
 - The board runs the 1000 MHz harness image; the firmware with /reg (slot 1, sequence 128).
 - Nothing of phase 1 is committed: the work tree has the HDL, testbench, gen_peri.py /
   build.sh / top changes, measure.py and the results above. The last commit is phase 0's.
-- Next: on the 1000 MHz image, `measure.py calibrate`, `sweep --what center --codes=-8:9`,
-  `sweep --what duty --codes=-8:9` and `steps --codes=0:6` (about 12 minutes), with no build
-  running. Look for the DDIO HI/LO pattern (every other code) at 500 ps and whether the level
+- Done 2026-12-21: duty and center sweeps at 1000 MHz (above); calibrate at 1000 MHz not run. Look for the DDIO HI/LO pattern (every other code) at 500 ps and whether the level
   shifters still follow 500 ps steps cleanly. Then the plan's "one step above" on the board is
   not possible through the clock network (1000 MHz cap); note it rather than force it.
 - Then the phase 1 table row for the comparison (step 500 ps, DNL/INL, jitter), and phase 2.
