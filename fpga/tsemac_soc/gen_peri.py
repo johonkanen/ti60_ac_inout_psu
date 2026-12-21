@@ -315,7 +315,7 @@ if abs(Fraction(hrpwm_clock["CLKOUT0_FREQ"]) - hrpwm_fast) > Fraction(1, 1000):
 design.create_output_gpio("hrpwm_trigger")
 design.set_property("hrpwm_trigger", "IO_STANDARD", "3.3_V_LVCMOS")
 design.assign_resource("hrpwm_trigger", "GPIOR_24")
-for name, pin in [("hrpwm_ref", "GPIOR_N_13"), ("hrpwm_a", "GPIOR_P_16"), ("hrpwm_b", "GPIOR_P_18")]:
+for name, pin in [("hrpwm_ref", "GPIOR_N_13"), ("hrpwm_a", "GPIOR_P_16")]:
     design.create_output_gpio(name)
     design.set_property(name, {"IO_STANDARD": "1.8_V_LVCMOS", "OUT_REG": "DDIO_RESYNC"})
     design.set_property(name, {"OUT_HI_PIN": f"{name}_HI", "OUT_LO_PIN": f"{name}_LO",
@@ -324,6 +324,12 @@ for name, pin in [("hrpwm_ref", "GPIOR_N_13"), ("hrpwm_a", "GPIOR_P_16"), ("hrpw
     got = design.get_property(name, ["OUT_REG", "OUTDELAY"])
     if got != {"OUT_REG": "DDIO_RESYNC", "OUTDELAY": str(hrpwm_outdelay[name])}:
         raise SystemExit(f"{name}: {got}")
+
+# b: the carry delay line's output (source/hrpwm/carry_delay_line.vhd), straight from the core
+# with no output register, so the line's delay reaches the pin
+design.create_output_gpio("hrpwm_b")
+design.set_property("hrpwm_b", {"IO_STANDARD": "1.8_V_LVCMOS", "OUTDELAY": str(hrpwm_outdelay["hrpwm_b"])})
+design.assign_resource("hrpwm_b", "GPIOR_P_18")
 
 # the default period: about 200 kHz, 5008 ns (as phase 0's 626 clocks of 125 MHz)
 hrpwm_khz = int(hrpwm_fast * 1000)

@@ -142,10 +142,70 @@ def edges_figure(plt, r):
     return fig, stats
 
 
+def tap_figure(plt, r, model=None):
+    """b's pin through the carry delay line: each tap's delay (rise, fall) against tap 0's, the
+    timing model's beside it (shifted to the same mean), the taps sorted by delay (the line used
+    through a calibration table) and the gaps along that sorted curve."""
+    codes = np.array(r["codes"])
+    rise = np.array([p["b_rise"]["mean_ns"] for p in r["points"]]) * 1e3
+    fall = np.array([p["b_fall"]["mean_ns"] for p in r["points"]]) * 1e3
+    rsem = np.array([p["b_rise"]["sem_ns"] for p in r["points"]]) * 1e3
+    rel = rise - rise.min()
+    fig, axes = plt.subplots(3, 1, figsize=(8, 9.5), dpi=100, gridspec_kw={"height_ratios": [1.3, 1, 0.8]})
+    fig.patch.set_facecolor(SURFACE)
+    for ax in axes:
+        panel(ax)
+    fig.suptitle("Carry delay line: each tap's delay at b's pin", x=0.065, ha="left", fontsize=13,
+                 fontweight="bold", color=INK)
+    axes[0].set_title(f"96 EFX_ADD taps, hand placed and locked (.placeloc + .rcf) · "
+                      f"{r['build'].get('fast_khz', 0) / 1000:g} MHz coarse edge · ADP3450 folded",
+                      loc="left", fontsize=10, color=INK2)
+    ax = axes[0]
+    ax.errorbar(codes, rel, yerr=rsem, fmt="o", color=PINK, markersize=3, linewidth=1, label="rise, measured")
+    ax.plot(codes, fall - rise.min() - (fall.mean() - rise.mean()), "s", color=ORANGE, markersize=2.5,
+            markerfacecolor="none", label="fall, measured (shifted to the rise's mean)")
+    stats = {"span_ps": float(np.ptp(rise)), "rise_fall_mean_ps": float(fall.mean() - rise.mean())}
+    if model is not None:
+        mt = {t["tap"]: t for t in model["taps"]}
+        for key, colour, label in (("max_ps", BLUE, "model, slow corner"), ("min_ps", GREEN, "model, fast corner")):
+            m = np.array([mt[c][key] for c in codes], dtype=float)
+            ax.plot(codes, m - m.mean() + rel.mean(), "-", color=colour, linewidth=1, label=label)
+            stats[f"model_{key}_span"] = float(np.ptp(m))
+        mm = np.array([mt[c]["max_ps"] for c in codes], dtype=float)
+        stats["corr_with_model"] = float(np.corrcoef(mm, rise)[0, 1])
+    ax.set_ylabel("delay from the earliest tap (ps)")
+    ax.set_xlabel("tap")
+    legend(ax, "upper left")
+
+    ax = axes[1]
+    order = np.argsort(rise)
+    srt = rel[order]
+    ax.plot(np.arange(len(srt)), srt, "o-", color=PINK, markersize=3, linewidth=1)
+    ax.set_xlabel("taps sorted by measured delay")
+    ax.set_ylabel("delay (ps)")
+    ax.set_title(f"the line through a calibration table: {len(srt)} delays over {np.ptp(srt):.0f} ps",
+                 loc="left", fontsize=9, color=INK2)
+
+    ax = axes[2]
+    gaps = np.diff(srt)
+    ax.bar(np.arange(len(gaps)) + 0.5, gaps, width=0.8, color=PINK)
+    ax.axhline(100, color=INK2, linewidth=1, linestyle=(0, (4, 3)))
+    ax.text(0, 102, " 100 ps target", color=INK2, fontsize=8, va="bottom")
+    ax.set_xlabel("between sorted taps")
+    ax.set_ylabel("gap (ps)")
+    ax.set_title(f"gaps: mean {gaps.mean():.1f} ps, largest {gaps.max():.0f} ps, "
+                 f"{int((gaps > 100).sum())} over 100 ps", loc="left", fontsize=9, color=INK2)
+    stats.update({"gap_mean_ps": float(gaps.mean()), "gap_max_ps": float(gaps.max()),
+                  "gaps_over_100": int((gaps > 100).sum())})
+    fig.tight_layout()
+    return fig, stats
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dirs", nargs="+")
     ap.add_argument("--show", action="store_true")
+    ap.add_argument("--model", help="tap sweep: check_line.py's json of the same build, drawn beside")
     args = ap.parse_args()
     import matplotlib
     matplotlib.use("TkAgg" if args.show else "Agg")
@@ -154,7 +214,14 @@ def main():
     for d in args.dirs:
         with open(os.path.join(d, "sweep.json")) as f:
             r = json.load(f)
-        if r["what"] == "duty":
+        if r["what"] == "tap":
+            model = None
+            if args.model:
+                with open(args.model) as f:
+                    model = json.load(f)
+            fig, stats = tap_figure(plt, r, model)
+            out = os.path.join(d, "line_taps.png")
+        elif r["what"] == "duty":
             fig, stats = width_figure(plt, r)
             out = os.path.join(d, "linearity_width.png")
         else:

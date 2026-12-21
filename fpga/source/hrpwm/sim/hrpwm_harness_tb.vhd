@@ -23,7 +23,7 @@ architecture vunit_simulation of hrpwm_harness_tb is
 
     signal clock, fast_clock : std_logic := '0';
     signal bus_in, bus_out : fpga_interconnect_record := init_fpga_interconnect;
-    signal trigger, ref_hi, ref_lo, a_hi, a_lo, b_hi, b_lo : std_logic;
+    signal trigger, ref_hi, ref_lo, a_hi, a_lo, b_hi, b_lo, b_delayed : std_logic;
 
     -- the outputs of the last whole period, by half clock; written by the recorder
     constant max_halves : natural := 64;
@@ -54,7 +54,7 @@ begin
     dut : entity work.hrpwm_harness
     generic map(g_base_address => base, g_outdelay_a => 3, g_outdelay_b => 15, g_fast_khz => 500_000,
                 g_default_period => default_period)
-    port map(clock, fast_clock, bus_in, bus_out, trigger, ref_hi, ref_lo, a_hi, a_lo, b_hi, b_lo);
+    port map(clock, fast_clock, bus_in, bus_out, trigger, ref_hi, ref_lo, a_hi, a_lo, b_hi, b_lo, b_delayed);
 
     answers : process(clock)
     begin

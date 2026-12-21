@@ -29,6 +29,8 @@ is kept too: jitter widens it (in quadrature with the edge's own shape).
     measure.py sweep --what center --codes -8:9
                                             a's center moved by each code (both edges a step each),
                                             or its duty (--what duty: one edge a step each code)
+    measure.py sweep --what tap [--codes=0:96]
+                                            b's pin through the carry delay line, tap by tap
     measure.py waves [--shift N]            the folded waveforms around the reference's edges and
                                             a's, a's center moved by N fine steps
     measure.py steps [--codes 0:5]          a's rising edge folded at several codes, overlaid
@@ -49,7 +51,8 @@ import numpy as np
 BOARD = "192.168.20.11"
 BASE = 1400
 REG = {"period": 0, "ref_rise": 1, "ref_fall": 2, "a_center": 3, "a_duty": 4, "b_rise": 5, "b_fall": 6,
-       "trigger": 7, "build": 8, "periods": 9, "fast_khz": 10, "scheme": 11, "applied": 12}
+       "trigger": 7, "build": 8, "periods": 9, "fast_khz": 10, "scheme": 11, "applied": 12,
+       "tap": 13, "line_on": 14, "taps": 15}
 SETTINGS = ("period", "ref_rise", "ref_fall", "a_center", "a_duty", "b_rise", "b_fall", "trigger")
 CHANNELS = {1: "trigger", 2: "ref", 3: "a", 4: "b"}
 
@@ -104,6 +107,16 @@ class Harness:
                 sys.exit("the harness did not take the settings (is its fast clock running?)")
             time.sleep(0.001)
         time.sleep(0.0002)
+
+    def set_register(self, name, value):
+        """A bus-side register outside the settings (the delay line's): written, read back."""
+        req = urllib.request.Request(f"http://{self.board}/reg?a={BASE + REG[name]}&w={int(value)}",
+                                     method="POST", data=b"")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            got = json.load(r)["v"][0]
+        if got != int(value):
+            sys.exit(f"{name}: wrote {value}, reads {got}")
+        time.sleep(0.002)
 
     def settings(self):
         return dict(zip(SETTINGS, reg_read("period", len(SETTINGS), board=self.board)))
@@ -282,14 +295,15 @@ def folded_edges(tb, w):
     return t[rising], t[~rising], lo, hi
 
 
-def nearest(times, target, period):
-    """The time of times nearest target around the period, None if there is none within 5 ns
-    (an edge is where the settings put it, to within the channels' skews)."""
+def nearest(times, target, period, within=5e-9):
+    """The time of times nearest target around the period, None if there is none within the
+    window (an edge is where the settings put it, to within the channels' skews; b's pin, driven
+    by the carry delay line, comes up to several ns later: its window is wider)."""
     if len(times) == 0:
         return None
     d = (times - target + period / 2) % period - period / 2
     i = int(np.argmin(np.abs(d)))
-    return float(times[i]) if abs(d[i]) < 5e-9 else None
+    return float(times[i]) if abs(d[i]) < within else None
 
 
 def edge_width(tb, w, t_edge, lo, hi):
@@ -327,8 +341,9 @@ def measure(scope, captures, expect, keep_waves=False):
         e = {}
         for ch, name in ((2, "ref"), (3, "a"), (4, "b")):
             r_at, f_at = expect[name]
-            e[ch] = (None if ref_r is None else nearest(cross[ch][0], ref_r + r_at, period),
-                     None if ref_r is None else nearest(cross[ch][1], ref_r + f_at, period),
+            win = 15e-9 if name == "b" else 5e-9
+            e[ch] = (None if ref_r is None else nearest(cross[ch][0], ref_r + r_at, period, win),
+                     None if ref_r is None else nearest(cross[ch][1], ref_r + f_at, period, win),
                      cross[ch][2], cross[ch][3])
         ref_r, ref_f = e[2][0], e[2][1]
         if ref_r is None or ref_f is None:
@@ -509,6 +524,8 @@ def cmd_sweep(args):
     """a's center (both edges move a step each code) or duty (rise and fall take turns) over codes,
     offsets from the defaults; each edge's position against its fit line: step, DNL, INL."""
     h = Harness(args.board)
+    if args.what == "tap":
+        return sweep_taps(args, h)
     d = out_dir(args, f"sweep_{args.what}")
     start, stop = (int(x) for x in args.codes.split(":"))
     codes = np.arange(start, stop)
@@ -594,6 +611,36 @@ def cmd_sweep(args):
     print("saved", d)
 
 
+def sweep_taps(args, h):
+    """b's pin through the carry delay line: each tap's delay, b's rise and fall against the
+    reference's (b's settings at the defaults), tap after tap. Saves sweep.json with what="tap"
+    (plot_linearity.py draws it)."""
+    taps = reg_read("taps", board=args.board)[0]
+    start, stop = (int(x) for x in args.codes.split(":")) if args.codes != "-8:9" else (0, taps)
+    codes = np.arange(start, min(stop, taps))
+    d = out_dir(args, "sweep_tap")
+    h.write(h.defaults)
+    h.set_register("line_on", 1)
+    scope = Scope(samples=args.samples)
+    points, arrays = [], {}
+    try:
+        for c in codes:
+            h.set_register("tap", int(c))
+            raw, period, levels = measure(scope, args.captures, h.expect(h.defaults))
+            summ = {k: summary(v) for k, v in raw.items()}
+            points.append({"code": int(c), "period_ns": period * 1e9, **summ})
+            for k in ("b_rise", "b_fall"):
+                arrays[f"c{c}_{k}"] = raw[k]
+            print(f"tap {c:3d}: rise {summ['b_rise']['mean_ns']:9.4f} ns, fall {summ['b_fall']['mean_ns']:9.4f} ns "
+                  f"(+- {summ['b_rise']['sem_ns'] * 1e3:.1f}, {summ['b_fall']['sem_ns'] * 1e3:.1f} ps)", flush=True)
+    finally:
+        h.set_register("tap", 0)
+        scope.close()
+    result = {"build": h.build, "what": "tap", "step_ns": h.step_ns, "codes": codes.tolist(), "points": points}
+    save(d, "sweep", result, arrays)
+    print("saved", d)
+
+
 def plot_waves(d, h, scope, period, tb, waves, e, title_extra):
     for edge, idx in (("rising", 0), ("falling", 1)):
         plt, fig, ax = styled(f"Folded waveforms at the {edge} edges, each channel around its own edge",
@@ -676,7 +723,8 @@ def main():
     ap.add_argument("--board", default=BOARD)
     ap.add_argument("--captures", type=int, default=8, help="captures per point")
     ap.add_argument("--samples", type=int, default=2 ** 21, help="samples per capture")
-    ap.add_argument("--what", choices=("center", "duty"), default="center", help="sweep: what moves")
+    ap.add_argument("--what", choices=("center", "duty", "tap"), default="center",
+                    help="sweep: what moves (tap: b's pin through the carry delay line, --codes default all taps)")
     ap.add_argument("--codes", default="-8:9", help="sweep, steps: codes start:stop (fine steps)")
     ap.add_argument("--shift", type=int, default=0, help="waves: a's center in fine steps from the default")
     ap.add_argument("--out")

@@ -42,6 +42,7 @@
         <efx:design_file name="../source/hrpwm/hrpwm_pkg.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/fast_edge_channel.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/hrpwm_fast_core.vhd" version="default" library="default" />
+        <efx:design_file name="../source/hrpwm/carry_delay_line.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/hrpwm_harness.vhd" version="default" library="default" />
         <efx:design_file name="../source/hVHDL_fixed_point/fixed_dsp/fixed_dsp.vhd" version="default" library="default" />
         <efx:design_file name="../source/hVHDL_fixed_point/fixed_dsp/arch_rtl_fixed_dsp.vhd" version="default" library="default" />
@@ -167,7 +168,7 @@
         <efx:param name="dsp-input-regs-packing" value="1" value_type="e_option" />
         <efx:param name="dsp-output-regs-packing" value="1" value_type="e_option" />
         <efx:param name="dsp-mac-packing" value="1" value_type="e_option" />
-        <efx:param name="insert-carry-skip" value="1" value_type="e_option" />
+        <efx:param name="insert-carry-skip" value="0" value_type="e_option" />
         <efx:param name="pack-luts-to-comb4" value="0" value_type="e_option" />
         <efx:param name="max-bit-blast-mem-size" value="10240" value_type="e_integer" />
         <efx:param name="enable-mark-debug" value="1" value_type="e_option" />

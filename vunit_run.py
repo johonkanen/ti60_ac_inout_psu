@@ -78,7 +78,11 @@ lib.test_bench("output_control_processor_tb").set_generic("g_out_file", str(fit_
 lib.test_bench("output_voltage_control_tb").set_generic("g_out_file", str(fit_data / "output_voltage_control.csv"))
 lib.add_source_files(root / "source" / "dhb" / "*.vhd")
 lib.add_source_files(root / "source" / "dhb" / "sim" / "*.vhd")
-# the high-resolution PWM's test harness (docs/hrpwm_plan.md)
+# the high-resolution PWM's test harness (docs/hrpwm_plan.md); Efinix's EFX_ADD for the carry
+# delay line as a simulation model in a library of its own name (Efinity ships it compiled only)
+efx = vu.add_library("efxphysicallib")
+efx.add_source_files(root / "source" / "hrpwm" / "sim" / "efxphysicallib" / "*.vhd")
+lib.add_source_files(root / "source" / "hrpwm" / "sim" / "efxphysicallib" / "*.vhd")
 lib.add_source_files(root / "source" / "hrpwm" / "*.vhd")
 lib.add_source_files(root / "source" / "hrpwm" / "sim" / "*.vhd")
 lib.add_source_files(root / "tsemac_soc" / "scope" / "*.vhd")

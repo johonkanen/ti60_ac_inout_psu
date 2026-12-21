@@ -12,7 +12,10 @@ library ieee;
 --   trigger  high for the first trigger fast clocks of each period (CH1)
 --   ref      the reference edge, unmodulated (CH2)
 --   a        the PWM under test: symmetric around its center (hrpwm_pkg) (CH3)
---   b        a second channel, with a build-time output delay (OUTDELAY, g_outdelay_b) (CH4)
+--   b        a second channel; its pin is driven by the carry delay line (scheme C,
+--            carry_delay_line): b's edges at whole fast clocks (its HI bit, a level) delayed
+--            by the tap tap_select picks, with no output register (CH4). b_hi / b_lo stay as
+--            outputs for the testbench.
 -- The registers are on the bus clock; their edges are worked out here and cross to the fast
 -- domain whole, taken there at a period start (applied counts them).
 --
@@ -30,13 +33,17 @@ library ieee;
 --   10 R  the fast clock in kHz (g_fast_khz)
 --   11 R  the scheme: 1, DDIO at the fast clock
 --   12 R  settings applied: counts each set of settings the fast domain took
+--   13 RW the delay line's tap, 0 .. g_taps - 1 (0)
+--   14 RW the delay line's enable, bit 0 (1): its cells propagate only with it set
+--   15 R  the delay line's taps (g_taps)
 entity hrpwm_harness is
     generic(
         g_base_address   : natural := 1400;
         g_outdelay_a     : natural range 0 to 255 := 0;
         g_outdelay_b     : natural range 0 to 255 := 0;
         g_fast_khz       : natural := 125_000;
-        g_default_period : natural := 626
+        g_default_period : natural := 626;
+        g_taps           : positive := 96
     );
     port(
         clock      : in std_logic;
@@ -46,7 +53,8 @@ entity hrpwm_harness is
         trigger    : out std_logic;
         ref_hi, ref_lo : out std_logic;
         a_hi, a_lo     : out std_logic;
-        b_hi, b_lo     : out std_logic
+        b_hi, b_lo     : out std_logic;
+        b_delayed      : out std_logic
     );
 end entity hrpwm_harness;
 
@@ -72,6 +80,10 @@ architecture rtl of hrpwm_harness is
     signal b_rise_r   : std_logic_vector(31 downto 0) := to_slv(defaults.b_rise);
     signal b_fall_r   : std_logic_vector(31 downto 0) := to_slv(defaults.b_fall);
     signal trigger_r  : std_logic_vector(31 downto 0) := to_slv(defaults.trigger);
+    signal tap_r      : std_logic_vector(31 downto 0) := to_slv(0);
+    signal line_on_r  : std_logic_vector(31 downto 0) := to_slv(1);
+    signal tap_select : natural range 0 to g_taps - 1 := 0;
+    signal b_level    : std_logic;
 
     constant build_word : std_logic_vector(31 downto 0) :=
         x"4850" & std_logic_vector(to_unsigned(g_outdelay_a, 8)) & std_logic_vector(to_unsigned(g_outdelay_b, 8));
@@ -110,6 +122,14 @@ begin
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 10, to_slv(g_fast_khz));
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 11, to_slv(1));
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 12, std_logic_vector(applied));
+            connect_data_to_address(bus_in, bus_out, g_base_address + 13, tap_r);
+            connect_data_to_address(bus_in, bus_out, g_base_address + 14, line_on_r);
+            connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 15, to_slv(g_taps));
+            if to_integer(unsigned(tap_r(15 downto 0))) < g_taps then
+                tap_select <= to_integer(unsigned(tap_r(15 downto 0)));
+            else
+                tap_select <= g_taps - 1;
+            end if;
 
             written := false;
             for r in 0 to 7 loop
@@ -169,8 +189,20 @@ begin
         ,ref_lo        => ref_lo
         ,a_hi          => a_hi
         ,a_lo          => a_lo
-        ,b_hi          => b_hi
+        ,b_hi          => b_level
         ,b_lo          => b_lo
+    );
+    b_hi <= b_level;
+
+    -- scheme C on b's pin: b's level (whole fast clocks) through the carry delay line
+    u_line : entity work.carry_delay_line
+    generic map(g_taps => g_taps)
+    port map(
+        clock       => clock
+        ,enable_in  => line_on_r(0)
+        ,tap_select => tap_select
+        ,edge_in    => b_level
+        ,edge_out   => b_delayed
     );
 
 end architecture rtl;

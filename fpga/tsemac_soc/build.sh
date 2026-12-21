@@ -24,6 +24,17 @@ export PATH="$JAVA_HOME/bin:$PATH"
 unset NO_PROXY   # Efinity's configparser chokes on both no_proxy and NO_PROXY being set
 source "$EFINITY_SETUP"
 
+# the frozen carry delay line (hrpwm branch, docs/hrpwm_plan.md phase 3): efx_pnr_settings.ini
+# points the placer at hrpwm_lock/, whose keep-out file is in git compressed
+unpack_locks() {
+    for packed in hrpwm_lock/*.placer_keepout.xz; do
+        [ -f "$packed" ] || continue
+        plain=${packed%.xz}
+        [ -f "$plain" ] && [ "$plain" -nt "$packed" ] || xz -dkf "$packed"
+    done
+}
+unpack_locks
+
 need_ips() {
     [ -f ip/SapphireCore/SapphireCore.v ] || { echo "no IPs yet: ./build.sh ips" >&2; exit 1; }
 }

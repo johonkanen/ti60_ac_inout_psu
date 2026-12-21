@@ -465,6 +465,45 @@ On the board (8 captures of 2 M samples a point):
   `fpga/tsemac_soc/images/application_update.bin` (this worktree's `images/` holds harness
   builds).
 
+## Phase 3 groundwork: hand placement and freezing (2026-12-21)
+
+The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); the findings:
+
+- **Lab** `fpga/hrpwm/delay_lab/` (7 s compiles): a 64-cell EFX_ADD chain, each tap sampled.
+  Synthesis destroys a naive chain three ways: (1) with the same propagate input on every cell
+  it proves every carry equal to the input and rewires or removes the chain, syn_keep or not:
+  each cell needs its own propagate input (enable(k), a shift register fed from a register the
+  synthesis cannot know); (2) `insert-carry-skip = 1` (this repository's projects) rebuilds it as
+  carry-select logic: 0 now in `tsemac_soc.xml` too (timing still closes, ram_clk -0.1 ns); (3)
+  syn_keep on the carries pushes them into general routing. Timing model: 14 ps (fast) to 22 ps
+  (slow) a carry; `.placeloc` moves the chain anywhere, crossing clock regions costs nothing.
+- **Harness** (`carry_delay_line.vhd`, register 13 tap, 14 line on, 15 taps): b's pin is b's
+  level (whole fast clocks) through a 96-cell chain and a one-hot AND-OR tree of named EFX_LUT4s
+  (48 + 12 + 3 + 1), no output register. Hand placed by `scripts/make_line_placeloc.py 184 226
+  185 187 188 189` (chain x 184 y 226..321, tree columns 185/187/188/189; 186 is block RAM),
+  frozen by `scripts/lock_line.py` (placement + the 256 nets among the frozen cells) into
+  `fpga/tsemac_soc/hrpwm_lock/`, enabled by `fpga/tsemac_soc/efx_pnr_settings.ini`;
+  `scripts/check_line.py` checks every build (chain intact, per-tap delays from the timing
+  model, against a reference json).
+- **Freezing works, and needs both locks:** after an RTL change (the trigger's default) and an
+  interface change (a's OUTDELAY), with .placeloc + .rcf all 96 taps' modelled delays were
+  identical to the picosecond; with .placeloc alone all 96 changed, by hundreds of ps.
+  Synthesis-made LUT names (the first, inferred tree) broke the .placeloc on the first change:
+  everything placed must be a named instance.
+- **The tree spoils the order:** in the model the taps are not monotonic (steps -790..+407 ps),
+  their delays spread 2.2..4.4 ns (slow corner); sorted, the gaps average 23 ps, the largest 160 ps.
+  So this line is used through a calibration table, or redesigned without a tree: inject the edge
+  at a selectable cell and take the output from the chain's fixed end.
+- **On the board** (`results/2026-12-21_072859_sweep_tap_800MHz_locked/line_taps.png`, the locked
+  image, CRC 889a054d): every tap's delay at b's pin, rise and fall alike, follows the slow-corner
+  model almost exactly (correlation 0.9965; span 2172 ps measured, 2213 ps modelled; the fast
+  corner model predicts 1389). Sorted: 96 delays over 2.17 ns, gaps mean 23 ps, two over 100 ps
+  (110, 260). Folded modulo the 1.25 ns coarse step (a tap 1.25 ns later with the coarse edge a
+  clock earlier): a delay every 13 ps on average, one gap over 100 ps (178 ps rise, 137 ps fall).
+  So the 100 ps target is met except for one hole, which comes from the tree's routing.
+- Next for scheme C: close the hole (more taps or a better placed tree), the injection design
+  without a tree, the drift with temperature, and the line in a PWM (rise and fall lines).
+
 ## Risks
 
 - The scope may not reach the 10 ps range even with averaging: the ADP3450's interpolation

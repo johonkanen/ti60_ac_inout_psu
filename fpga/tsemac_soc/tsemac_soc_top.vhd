@@ -136,7 +136,7 @@ entity tsemac_soc_top is
         ;hrpwm_pll_feedback : in std_logic   -- its CLKOUT1, the PLL's core feedback, unused here
         ;hrpwm_ref_HI, hrpwm_ref_LO : out std_logic
         ;hrpwm_a_HI, hrpwm_a_LO     : out std_logic
-        ;hrpwm_b_HI, hrpwm_b_LO     : out std_logic
+        ;hrpwm_b                    : out std_logic   -- the carry delay line's output, no register
         ;touch_dout : in std_logic
 
         ;system_uart_0_io_txd : out std_logic
@@ -411,8 +411,9 @@ begin
         ,ref_lo  => hrpwm_ref_LO
         ,a_hi    => hrpwm_a_HI
         ,a_lo    => hrpwm_a_LO
-        ,b_hi    => hrpwm_b_HI
-        ,b_lo    => hrpwm_b_LO
+        ,b_hi    => open
+        ,b_lo    => open
+        ,b_delayed => hrpwm_b
     );
 ------------------------------------------------------------------------
     -- the golden or application image (image_role_pkg, written by build.sh), and switching

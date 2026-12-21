@@ -14,3 +14,6 @@ hrpwm_build_pkg.vhd
 hrpwm.sdc
 tsemac_soc_golden.sdc
 tsemac_soc_application.sdc
+# the frozen delay line: the placer keep-out file is kept compressed (hrpwm_line.placer_keepout.xz,
+# build.sh unpacks it); the routing traces do not compress (Efinity packs them already)
+hrpwm_lock/*.placer_keepout
