@@ -506,8 +506,7 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   889a054d; fpga/tsemac_soc/efx_pnr_settings.ini enables the locks for every build in that
   directory: delete or edit it to build without them). The how-to is the skill
   `efinity-hand-placement`; partitions are documented there but not tried.
-- **The line without a tree (2026-12-22, built and checked in the timing model, not yet on the
-  board):** `carry_inject_line.vhd` replaces `carry_delay_line` on b's pin. The edge is launched
+- **The line without a tree (2026-12-22):** `carry_inject_line.vhd` replaces `carry_delay_line` on b's pin. The edge is launched
   into the chain at the selected cell and leaves at the chain's fixed end. Every cell has a launch
   register of its own on the 800 MHz clock, in the column beside it (chain x 184, y 200..295,
   registers x 185: `make_inject_placeloc.py 184 200 185`), so every tap has the same short route and
@@ -520,7 +519,18 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   (`check_inject_line.py`). The model has no clock skew between the launch registers; silicon
   may, and the scope will show it (`measure.py sweep --what tap`). At the fast corner 96 taps span
   15 ps less than a coarse clock; the tapped line's silicon followed the slow corner.
-- Next for scheme C (the first item is done in the model, above): close the hole (more taps or a better placed tree), the injection design
+- **Measured, the line without a tree** (image CRC 48667581, sequence 99, two passes of 4 captures a
+  tap: `results/2026-12-22_sweep_tap_inject_800MHz_pass1` and `_pass2`, plot `line_taps.png` in
+  the first, by `plot_inject_line.py`): 21.2 ps a tap on the rise, 21.3 on the fall (model, slow
+  corner: 21), spans 2057 and 2002 ps, no jumps. Distance from a straight line -34..+56 ps (rise),
+  -49..+39 (fall); steps -43..+85 ps. **Folded on the coarse clock the largest gap is 48 ps (rise),
+  55 ps (fall): the 100 ps target is met, both edges.** Neighbouring taps are not always in order
+  (9 of 95 rising steps, 28 falling ones go backwards): measurement noise is about 8 ps a tap, but
+  the two passes agree on an unevenness of 15 ps rms (rise) and 18 (fall), so most of it is
+  real. On the fall it is mainly every other carry cell, +-14 ps; the rise hardly has that.
+  Not explained (clock skew between the launch registers and the carry cells themselves are the
+  candidates). One board, room temperature; not repeated on a rebuilt image.
+- Next for scheme C (the hole is closed, above): ~~close the hole~~ (more taps or a better placed tree), the injection design
   without a tree, the drift with temperature, and the line in a PWM (rise and fall lines).
 
 ## Risks
