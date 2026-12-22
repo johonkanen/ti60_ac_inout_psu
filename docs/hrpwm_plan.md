@@ -506,7 +506,21 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   889a054d; fpga/tsemac_soc/efx_pnr_settings.ini enables the locks for every build in that
   directory: delete or edit it to build without them). The how-to is the skill
   `efinity-hand-placement`; partitions are documented there but not tried.
-- Next for scheme C: close the hole (more taps or a better placed tree), the injection design
+- **The line without a tree (2026-12-22, built and checked in the timing model, not yet on the
+  board):** `carry_inject_line.vhd` replaces `carry_delay_line` on b's pin. The edge is launched
+  into the chain at the selected cell and leaves at the chain's fixed end. Every cell has a launch
+  register of its own on the 800 MHz clock, in the column beside it (chain x 184, y 200..295,
+  registers x 185: `make_inject_placeloc.py 184 200 185`), so every tap has the same short route and
+  differs only in its carries. Tap t is t carries later than tap 0. Placement alone left a few
+  registers (1 of 96 in `fpga/hrpwm/inject_lab`, 7 in the full image) on detours of 150..350 ps;
+  a maximum delay for each tap (`make_inject_sdc.py`, `hrpwm_inject/line.sdc`, added by build.sh)
+  removes them. Result: **96 taps in order, every step 21 ps** (13 ps fast corner), span 1995 ps
+  (1235 fast), largest gap 21 ps against the tree's measured 178. Frozen in
+  `fpga/tsemac_soc/hrpwm_inject/`; after an RTL and an interface change 0 of 96 taps differ
+  (`check_inject_line.py`). The model has no clock skew between the launch registers; silicon
+  may, and the scope will show it (`measure.py sweep --what tap`). At the fast corner 96 taps span
+  15 ps less than a coarse clock; the tapped line's silicon followed the slow corner.
+- Next for scheme C (the first item is done in the model, above): close the hole (more taps or a better placed tree), the injection design
   without a tree, the drift with temperature, and the line in a PWM (rise and fall lines).
 
 ## Risks

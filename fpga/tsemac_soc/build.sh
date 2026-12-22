@@ -25,9 +25,10 @@ unset NO_PROXY   # Efinity's configparser chokes on both no_proxy and NO_PROXY b
 source "$EFINITY_SETUP"
 
 # the frozen carry delay line (hrpwm branch, docs/hrpwm_plan.md phase 3): efx_pnr_settings.ini
-# points the placer at hrpwm_lock/, whose keep-out file is in git compressed
+# points the placer at hrpwm_inject/ (hrpwm_lock/: the earlier line with a LUT tree), whose
+# keep-out file is in git compressed
 unpack_locks() {
-    for packed in hrpwm_lock/*.placer_keepout.xz; do
+    for packed in hrpwm_lock/*.placer_keepout.xz hrpwm_inject/*.placer_keepout.xz; do
         [ -f "$packed" ] || continue
         plain=${packed%.xz}
         [ -f "$plain" ] && [ "$plain" -nt "$packed" ] || xz -dkf "$packed"
@@ -60,6 +61,8 @@ make_project() {
         "end package image_role_pkg;" > "image_role_pkg_$role.vhd"
     # the constraints, with the HRPWM harness's fast clock (hrpwm.sdc, from gen_peri.py)
     cat tsemac_soc.sdc hrpwm.sdc > "tsemac_soc_$role.sdc"
+    # and its injection delay line's (make_inject_sdc.py)
+    [ ! -f hrpwm_inject/line.sdc ] || cat hrpwm_inject/line.sdc >> "tsemac_soc_$role.sdc"
     sed -e "s/name=\"tsemac_soc\"/name=\"tsemac_soc_$role\"/" \
         -e "s/\"image_role_pkg.vhd\"/\"image_role_pkg_$role.vhd\"/" \
         -e "s/\"tsemac_soc.peri.xml\"/\"tsemac_soc_$role.peri.xml\"/g" \

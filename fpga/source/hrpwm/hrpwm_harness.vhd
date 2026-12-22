@@ -13,8 +13,8 @@ library ieee;
 --   ref      the reference edge, unmodulated (CH2)
 --   a        the PWM under test: symmetric around its center (hrpwm_pkg) (CH3)
 --   b        a second channel; its pin is driven by the carry delay line (scheme C,
---            carry_delay_line): b's edges at whole fast clocks (its HI bit, a level) delayed
---            by the tap tap_select picks, with no output register (CH4). b_hi / b_lo stay as
+--            carry_inject_line): b's edges at whole fast clocks (its HI bit, a level), two fast
+--            clocks later, delayed by the tap register 13 picks, with no output register (CH4). b_hi / b_lo stay as
 --            outputs for the testbench.
 -- The registers are on the bus clock; their edges are worked out here and cross to the fast
 -- domain whole, taken there at a period start (applied counts them).
@@ -34,7 +34,7 @@ library ieee;
 --   11 R  the scheme: 1, DDIO at the fast clock
 --   12 R  settings applied: counts each set of settings the fast domain took
 --   13 RW the delay line's tap, 0 .. g_taps - 1 (0)
---   14 RW the delay line's enable, bit 0 (1): its cells propagate only with it set
+--   14 RW the delay line's enable, bit 0 (1): b's pin is low without it
 --   15 R  the delay line's taps (g_taps)
 entity hrpwm_harness is
     generic(
@@ -83,7 +83,7 @@ architecture rtl of hrpwm_harness is
     signal tap_r      : std_logic_vector(31 downto 0) := to_slv(0);
     signal line_on_r  : std_logic_vector(31 downto 0) := to_slv(1);
     signal tap_select : natural range 0 to g_taps - 1 := 0;
-    signal b_level    : std_logic;
+    signal b_level, line_level : std_logic;
 
     constant build_word : std_logic_vector(31 downto 0) :=
         x"4850" & std_logic_vector(to_unsigned(g_outdelay_a, 8)) & std_logic_vector(to_unsigned(g_outdelay_b, 8));
@@ -194,14 +194,15 @@ begin
     );
     b_hi <= b_level;
 
-    -- scheme C on b's pin: b's level (whole fast clocks) through the carry delay line
-    u_line : entity work.carry_delay_line
+    -- scheme C on b's pin: b's level (whole fast clocks) through the injection delay line
+    line_level <= b_level and line_on_r(0);
+    u_line : entity work.carry_inject_line
     generic map(g_taps => g_taps)
     port map(
         clock       => clock
-        ,enable_in  => line_on_r(0)
+        ,fast_clock => fast_clock
         ,tap_select => tap_select
-        ,edge_in    => b_level
+        ,level_in   => line_level
         ,edge_out   => b_delayed
     );
 

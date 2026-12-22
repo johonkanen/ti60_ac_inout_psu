@@ -42,7 +42,7 @@
         <efx:design_file name="../source/hrpwm/hrpwm_pkg.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/fast_edge_channel.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/hrpwm_fast_core.vhd" version="default" library="default" />
-        <efx:design_file name="../source/hrpwm/carry_delay_line.vhd" version="default" library="default" />
+        <efx:design_file name="../source/hrpwm/carry_inject_line.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/hrpwm_harness.vhd" version="default" library="default" />
         <efx:design_file name="../source/hVHDL_fixed_point/fixed_dsp/fixed_dsp.vhd" version="default" library="default" />
         <efx:design_file name="../source/hVHDL_fixed_point/fixed_dsp/arch_rtl_fixed_dsp.vhd" version="default" library="default" />
