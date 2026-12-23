@@ -549,7 +549,7 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   place of the one factor should take the edges from about 20 to 12..14 ps rms. Register 18's
   power-up default is still 58.8. The settings were still while measured: the scope folds many
   equal periods, so changes from period to period are only tested in simulation.
-- (2026-12-23: the .rcf was probably not to blame for this, see "Images that do not load" below.)
+- (2026-12-23: the image with the .rcf was rejected again, see "Images that do not load" below.)
 - **The routing lock is off again (`efx_pnr_settings.ini`: placement only).** The first PWM image,
   built with hrpwm_inject's .rcf taken from the design before the PWM logic (CRC e9bc6019), was
   tried and never confirmed itself: back to golden. The same design with the placement and the
@@ -637,15 +637,21 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
 
 ### Images that do not load (open, 2026-12-23)
 
-- Now and then the FPGA rejects a good application image and the board stays in the golden one.
-  Seen for CRC 835ca430 (at power-up on 2026-12-21, after it had run), e9bc6019 (2026-12-22, the
-  one with the .rcf), ae0db1c1 and 3dde9b1b (2026-12-23). 835ca430 and 3dde9b1b started later, the
-  same bits stored again, after a power cycle; the other two were not tried again.
-- It is the loading, not the design: golden is back after about 50 s, the design's own fallback
-  timer takes 120 s, and cfg_ERROR is set. The image had read back right from the flash. The size
-  does not matter (1 023 664 bytes loaded).
-- Cause not known. To try: a slower configuration clock (`oscillator_clock_divider`, DIV8 now),
-  many reloads in a row to count the failures. After a failure only a power cycle helps.
+The FPGA rejects an application image (cfg_ERROR), the board stays in the golden one until a power
+cycle. It is the loading, not the design: golden is back after 50..58 s, the design's own fallback
+timer takes 120 s, and the image had read back right from the flash. Two kinds:
+
+- **The image built with the .rcf routing lock (CRC e9bc6019): rejected 2 of 2 times** (2026-12-22
+  and 23), the second right after 138 good loads of others. So it is most likely the image, and the
+  routing lock stays off. What in it the FPGA does not take is not known.
+- **Good images, now and then:** 835ca430 (at power-up on 2026-12-21, after it had run), ae0db1c1
+  and 3dde9b1b (2026-12-23, each at its first upload). The same bits loaded later. Not reproduced
+  since: `fpga/hrpwm/scripts/reload_test.py` did 123 reloads without writing the flash and 15
+  uploads (one image over itself, two in turn, ae0db1c1) without a rejection. Cause not known.
+- Ruled out: the size (1 023 664 bytes loaded), many retries behind good loads (loading takes under
+  a second; the 5..24 s until the board answers are the network's start). The configuration clock
+  is at its slowest already (DIV8).
+- Not tested: many power-ups in a row; an upload after the board has run for hours.
 - Found on the way, not the cause as far as seen: the Ethernet pins and the HyperRAM's outputs have
   no timing constraints (Efinity's suggestions are in outflow's .pt.sdc).
 - The image that runs with the trims (3dde9b1b) was built with placement seed 3, the project has 2.
