@@ -13,7 +13,7 @@ context vunit_lib.vunit_context;
 -- short period; channel a, symmetric, for every center and duty; settings written together
 -- cross together; the defaults; the read-only registers. b's PWM through the carry delay line
 -- (the simulation's 20 ps a carry): its edges where center and duty put them, to half a tap,
--- one pulse a period while the settings change, its limits, and the manual tap mode.
+-- one pulse a period while the settings change, its limits, the tap table, and the manual tap.
 entity hrpwm_harness_tb is
   generic (runner_cfg : string);
 end;
@@ -305,6 +305,41 @@ begin
                 bus_write(base + 14, 0);
                 settle;
                 check_equal(line_edges, 0, "line off");
+
+            elsif run("b_pwm_takes_its_taps_from_the_table") then
+                start_pwm(200 * 256, 100 * 256);
+                -- tables no factor could give: rise (5 f + 3) mod 96, fall (7 f + 40) mod 96
+                bus_write(base + 20, 0);
+                before := 0;
+                for w in 0 to 127 loop
+                    value := 0;
+                    for b in 3 downto 0 loop
+                        f := 4 * (w mod 64) + b;
+                        if w < 64 then r := (5 * f + 3) mod 96; else r := (7 * f + 40) mod 96; end if;
+                        value  := 256 * value + r;
+                        before := before + r;
+                    end loop;
+                    bus_write(base + 21, value);
+                end loop;
+                bus_read(base + 22, value); check_equal(value, before, "sum of the taps");
+                bus_read(base + 20, value); check_equal(value, 0, "the word is back at the start");
+                bus_write(base + 19, 2);
+                for i in 0 to 300 loop
+                    center := 200 * 256 + (i * 37) mod 256;
+                    duty   := 100 * 256 + i;
+                    bus_write(base + 16, center);
+                    bus_write(base + 17, duty);
+                    settle;
+                    r := center - duty / 2;
+                    f := r + duty;
+                    check_equal(line_rise, line_latency + (r / 256) * 1.25 ns + ((5 * (r mod 256) + 3) mod 96) * 20 ps, "rise");
+                    check_equal(line_fall, line_latency + (f / 256) * 1.25 ns + ((7 * (f mod 256) + 40) mod 96) * 20 ps, "fall");
+                    check_equal(line_edges, 2, "edges in the period");
+                end loop;
+                -- the factor again, with the table still loaded
+                bus_write(base + 19, 1);
+                settle;
+                check_pulse(center - duty / 2, center - duty / 2 + duty, "mode 1");
 
             elsif run("b_manual_tap_delays_both_edges") then
                 bus_write(base + 0, 400);

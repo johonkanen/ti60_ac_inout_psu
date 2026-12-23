@@ -13,10 +13,12 @@ library ieee;
 --   ref      the reference edge, unmodulated (CH2)
 --   a        the PWM under test: symmetric around its center (hrpwm_pkg) (CH3)
 --   b        the PWM of scheme C: each edge at a whole fast clock, delayed by a tap of the carry
---            delay line (carry_inject_line), with no output register (CH4). Mode 1, the PWM:
---            symmetric around its center, center and duty in 1/256 of a fast clock; the
---            fraction of each edge becomes a tap through the taps per clock (register 18, the
---            line's calibration). Mode 0, to measure the line: b's rise and fall (registers 5, 6,
+--            delay line (carry_inject_line), with no output register (CH4). Modes 1 and 2, the
+--            PWM: symmetric around its center, center and duty in 1/256 of a fast clock. The
+--            fraction of each edge becomes a tap in mode 1 through the taps per clock (register
+--            18), in mode 2 through a table with a tap for each of the 256 fractions, one for the
+--            rise and one for the fall (registers 20 .. 22), which the software makes from the
+--            taps' measured delays. Mode 0, to measure the line: b's rise and fall (registers 5, 6,
 --            whole clocks: the half is dropped), both delayed by register 13's tap. The pulse
 --            is kept between fast clock 64 and period - 8; under 6 fast clocks there is none.
 --            b_hi / b_lo, b through DDIO bits as a, are for the testbench.
@@ -42,8 +44,13 @@ library ieee;
 --   15 R  the delay line's taps (g_taps)
 --   16 RW b's center, 1/256 fast clock   (3/4 of the period)
 --   17 RW b's duty, 1/256 fast clock     (1/10 of the period)
---   18 RW the line's taps in a fast clock, times 256 (for 21.25 ps a tap)
---   19 RW b's mode: 0 manual (registers 5, 6, 13), 1 PWM (registers 16 .. 18)
+--   18 RW the line's taps in a fast clock, times 256 (for 21.7 ps a tap)
+--   19 RW b's mode: 0 manual (registers 5, 6, 13), 1 PWM by the taps per clock, 2 PWM by the table
+--   20 RW the table's word to write next: 0 .. 63 the rise's, 64 .. 127 the fall's
+--   21 W  four taps into that word, fractions 4 w .. 4 w + 3 in bytes 0 .. 3; the word moves on
+--   22 R  the sum of the taps written since register 20 was (to check a load)
+--         (at power-up the table holds the taps register 18's default gives; a table takes
+--         effect with the next settings, so load it, then write the mode)
 entity hrpwm_harness is
     generic(
         g_base_address   : natural := 1400;
@@ -97,11 +104,33 @@ architecture rtl of hrpwm_harness is
     signal line_on_r  : std_logic_vector(31 downto 0) := to_slv(1);
     signal center_r   : std_logic_vector(31 downto 0) := to_slv(192 * g_default_period);
     signal duty_r     : std_logic_vector(31 downto 0) := to_slv(256 * g_default_period / 10);
-    signal per_clock_r : std_logic_vector(31 downto 0) := to_slv(1_000_000_000 / g_fast_khz * 25600 / 2125);
+    signal per_clock_r : std_logic_vector(31 downto 0) := to_slv(1_000_000_000 / g_fast_khz * 25600 / 2170);
     signal mode_r     : std_logic_vector(31 downto 0) := to_slv(0);
 
     -- b's edges worked out in steps, a clock each: in 1/256 fast clock, kept in the pulse's
     -- range, the fraction times the taps per clock, the whole clock and the tap
+    -- the table: 64 words of four taps for each edge
+    type tap_table is array (0 to 63) of std_logic_vector(31 downto 0);
+    function default_table return tap_table is
+        constant per_clock : natural := 1_000_000_000 / g_fast_khz * 25600 / 2170;
+        variable table : tap_table;
+        variable tap   : natural;
+    begin
+        for w in 0 to 63 loop
+            for b in 0 to 3 loop
+                tap := ((4 * w + b) * per_clock + 2**15) / 2**16;
+                if tap > g_taps - 1 then tap := g_taps - 1; end if;
+                table(w)(8 * b + 7 downto 8 * b) := std_logic_vector(to_unsigned(tap, 8));
+            end loop;
+        end loop;
+        return table;
+    end function;
+    signal rise_table, fall_table : tap_table := default_table;
+    signal rise_word, fall_word   : std_logic_vector(31 downto 0) := (others => '0');
+    signal rise_byte, fall_byte   : natural range 0 to 3 := 0;
+    signal table_word : unsigned(6 downto 0) := (others => '0');
+    signal table_sum  : unsigned(31 downto 0) := (others => '0');
+
     subtype position is natural range 0 to 2**22 - 1;
     signal rise_256, fall_256, rise_kept, fall_kept : position := 0;
     signal rise_product, fall_product : natural range 0 to 2**24 - 1 := 0;
@@ -115,6 +144,20 @@ architecture rtl of hrpwm_harness is
     function to_tap(product : natural) return line_tap is
         constant tap : natural := (product + 2**15) / 2**16;
     begin
+        if tap > g_taps - 1 then
+            return g_taps - 1;
+        end if;
+        return tap;
+    end function;
+
+    function table_tap(word : std_logic_vector; byte : natural) return line_tap is
+        variable tap : natural range 0 to 255 := 0;
+    begin
+        for b in 0 to 3 loop    -- slices of fixed bounds: Efinity takes no other
+            if byte = b then
+                tap := to_integer(unsigned(word(8 * b + 7 downto 8 * b)));
+            end if;
+        end loop;
         if tap > g_taps - 1 then
             return g_taps - 1;
         end if;
@@ -146,6 +189,7 @@ begin
         variable center, duty        : position;
         variable levels  : hrpwm_line_levels;
         variable crossed : hrpwm_edges;
+        variable word    : std_logic_vector(31 downto 0);
     begin
         if rising_edge(clock) then
             init_bus(bus_out);
@@ -169,6 +213,23 @@ begin
             connect_data_to_address(bus_in, bus_out, g_base_address + 17, duty_r);
             connect_data_to_address(bus_in, bus_out, g_base_address + 18, per_clock_r);
             connect_data_to_address(bus_in, bus_out, g_base_address + 19, mode_r);
+            connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 20, to_slv(to_integer(table_word)));
+            connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 22, std_logic_vector(table_sum));
+            if write_to_address_is_requested(bus_in, g_base_address + 20) then
+                table_word <= unsigned(get_slv_data(bus_in)(6 downto 0));
+                table_sum  <= (others => '0');
+            end if;
+            if write_to_address_is_requested(bus_in, g_base_address + 21) then
+                word := get_slv_data(bus_in)(31 downto 0);
+                if table_word(6) = '0' then
+                    rise_table(to_integer(table_word(5 downto 0))) <= word;
+                else
+                    fall_table(to_integer(table_word(5 downto 0))) <= word;
+                end if;
+                table_word <= table_word + 1;
+                table_sum  <= table_sum + unsigned(word(7 downto 0)) + unsigned(word(15 downto 8))
+                              + unsigned(word(23 downto 16)) + unsigned(word(31 downto 24));
+            end if;
 
             written := false;
             for r in 0 to 19 loop
@@ -185,7 +246,7 @@ begin
 
             -- b, 1: its edges in 1/256 fast clock, the duty symmetric around the center (an edge
             -- before the period's start is at 0; the range below moves it anyway)
-            if mode_r(0) = '1' then
+            if mode_r(1 downto 0) /= "00" then
                 center := wide(center_r);
                 duty   := wide(duty_r);
                 if center >= duty / 2 then
@@ -222,10 +283,17 @@ begin
             fall_clock   <= fall_kept / 256;
             rise_product <= (rise_kept mod 256) * to_integer(unsigned(per_clock_r(14 downto 0)));
             fall_product <= (fall_kept mod 256) * to_integer(unsigned(per_clock_r(14 downto 0)));
+            rise_word <= rise_table(rise_kept / 4 mod 64);
+            fall_word <= fall_table(fall_kept / 4 mod 64);
+            rise_byte <= rise_kept mod 4;
+            fall_byte <= fall_kept mod 4;
             -- 4
             rise_k <= rise_clock;
             fall_k <= fall_clock;
-            if mode_r(0) = '1' then
+            if mode_r(1) = '1' then
+                rise_tap <= table_tap(rise_word, rise_byte);
+                fall_tap <= table_tap(fall_word, fall_byte);
+            elsif mode_r(0) = '1' then
                 rise_tap <= to_tap(rise_product);
                 fall_tap <= to_tap(fall_product);
             elsif to_integer(unsigned(tap_r(15 downto 0))) < g_taps then

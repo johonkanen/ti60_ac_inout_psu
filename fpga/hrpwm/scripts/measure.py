@@ -54,7 +54,8 @@ BOARD = "192.168.20.11"
 BASE = 1400
 REG = {"period": 0, "ref_rise": 1, "ref_fall": 2, "a_center": 3, "a_duty": 4, "b_rise": 5, "b_fall": 6,
        "trigger": 7, "build": 8, "periods": 9, "fast_khz": 10, "scheme": 11, "applied": 12,
-       "tap": 13, "line_on": 14, "taps": 15, "b_center": 16, "b_duty": 17, "per_clock": 18, "b_mode": 19}
+       "tap": 13, "line_on": 14, "taps": 15, "b_center": 16, "b_duty": 17, "per_clock": 18, "b_mode": 19, "table_word": 20,
+       "table_taps": 21, "table_sum": 22}
 SETTINGS = ("period", "ref_rise", "ref_fall", "a_center", "a_duty", "b_rise", "b_fall", "trigger")
 CHANNELS = {1: "trigger", 2: "ref", 3: "a", 4: "b"}
 
@@ -119,6 +120,19 @@ class Harness:
         if got != int(value):
             sys.exit(f"{name}: wrote {value}, reads {got}")
         time.sleep(0.002)
+
+    def load_table(self, table):
+        """tap_table.py's table into the harness, checked by the sum it keeps of the taps written."""
+        taps = list(table["rise"]) + list(table["fall"])
+        self.set_register("table_word", 0)
+        for i in range(0, 512, 4):
+            word = sum(t << (8 * j) for j, t in enumerate(taps[i:i + 4]))
+            req = urllib.request.Request(f"http://{self.board}/reg?a={BASE + REG['table_taps']}&w={word}",
+                                         method="POST", data=b"")
+            urllib.request.urlopen(req, timeout=5).read()
+        word, _, total = reg_read("table_word", 3, self.board)
+        if total != sum(taps) or word != 0:
+            sys.exit(f"the table did not load: sum {total} for {sum(taps)}, word {word}")
 
     def settings(self):
         return dict(zip(SETTINGS, reg_read("period", len(SETTINGS), board=self.board)))
@@ -660,7 +674,10 @@ def sweep_pwm(args, h):
         h.set_register("per_clock", round(args.per_clock * 256))
     h.set_register("line_on", 1)
     h.set_register("b_center", center)
-    h.set_register("b_mode", 1)
+    if args.table:
+        with open(args.table) as f:
+            h.load_table(json.load(f))
+    h.set_register("b_mode", 2 if args.table else 1)
     per_clock = reg_read("per_clock", board=args.board)[0] / 256
     ref = h.defaults["ref_rise"] * h.step_ns
     scope = Scope(samples=args.samples)
@@ -679,7 +696,7 @@ def sweep_pwm(args, h):
     finally:
         h.set_register("b_mode", 0)
         scope.close()
-    result = {"build": h.build, "what": "pwm", "unit_ns": unit, "step": args.step, "taps_per_clock": per_clock,
+    result = {"build": h.build, "what": "pwm", "unit_ns": unit, "step": args.step, "taps_per_clock": per_clock, "table": args.table,
               "center": center, "codes": codes.tolist(), "points": [points[int(c)] for c in codes]}
     save(d, "sweep", result, {})
     print("saved", d)
@@ -773,6 +790,7 @@ def main():
     ap.add_argument("--step", type=int, default=20, help="sweep pwm: duty step, 1/256 fast clock (20: 98 ps)")
     ap.add_argument("--center", type=int, default=0, help="sweep pwm: center's offset, 1/256 fast clock")
     ap.add_argument("--per-clock", type=float, help="sweep pwm: the line's taps in a fast clock (its calibration)")
+    ap.add_argument("--table", help="sweep pwm: tap_table.py's json, used in place of --per-clock")
     ap.add_argument("--shift", type=int, default=0, help="waves: a's center in fine steps from the default")
     ap.add_argument("--out")
     args = ap.parse_args()

@@ -556,7 +556,27 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   overlap and closed timing. Not proven to be the .rcf (the failing image was not tried twice),
   but it is not needed either: without it every step is still 21 ps in the model, only the fixed
   way to the pin differs (22 ps). The freeze tests before this compared models, not images.
-- Next for scheme C: the calibration table, the drift with temperature, period-to-period changes,
+- **The calibration table (2026-12-23, on the board, image CRC ec110e49):** mode 2 takes each edge's
+  tap from a table of 256 fractions, one for the rise and one for the fall (registers 20..22,
+  loaded over the network in a second and checked by a sum). `tap_table.py` makes it from tap
+  sweeps, `calibrate_line.sh` does the whole of it. The table and the taps per clock (57.6) in
+  turn, two runs each, widths in 98 ps steps over 6.25 ns
+  (`results/2026-12-23_pwm_table_run1/table_vs_factor.png`):
+
+  | | taps per clock | table |
+  |---|---|---|
+  | width error | -59..+60 ps, 26.7 rms | -52..+52 ps, 18.4 rms |
+  | the same less the measurement's noise (13 ps) | 23 rms | 13 rms |
+  | rise, fall, less the noise | 15, 18 rms | 12, 12 rms |
+  | step, 98 ps asked | 32..158 ps | 45..162 ps |
+
+  The table is near the best this line can do: by all four tap sweeps it leaves 10..11 ps rms an
+  edge, an ideal one 8.5..9 (the taps are 21 ps apart and uneven). The taps' unevenness was the
+  same as the day before on another build, to within the noise (11 ps rms), so a table stays
+  good; the delay per tap was 1.3 % (rise) and 1.0 % (fall) longer, 13..17 ps over a clock.
+  Whether that is temperature is not known. The table is in block RAM or registers of the image:
+  it is gone after a reload, and nothing loads it at power-up yet.
+- Next for scheme C: the drift with temperature, period-to-period changes,
   and the PSU's modulators. Before (done): ~~close the hole~~ (more taps or a better placed tree), the injection design
   without a tree, the drift with temperature, and the line in a PWM (rise and fall lines).
 
