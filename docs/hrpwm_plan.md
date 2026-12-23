@@ -549,6 +549,7 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   place of the one factor should take the edges from about 20 to 12..14 ps rms. Register 18's
   power-up default is still 58.8. The settings were still while measured: the scope folds many
   equal periods, so changes from period to period are only tested in simulation.
+- (2026-12-23: the .rcf was probably not to blame for this, see "Images that do not load" below.)
 - **The routing lock is off again (`efx_pnr_settings.ini`: placement only).** The first PWM image,
   built with hrpwm_inject's .rcf taken from the design before the PWM logic (CRC e9bc6019), was
   tried and never confirmed itself: back to golden. The same design with the placement and the
@@ -624,8 +625,33 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   Better: more sweeps a tap (four times the captures, about 70 minutes, halves the noise), or a
   measurement inside the FPGA; and a table over the whole 8 ns, 1536 entries, which would fit the
   RAMs already used.
-- **Next:** trims for the fixed offsets; the better calibration (above) or the measurement inside;
-  the temperature test; then the PSU's modulators.
+- **Trims (done, 2026-12-23):** `fine_edge_output` has `rise_trim` and `fall_trim`, 0..2047 of
+  1/2048 clock, added before the check of the edges' spacing; registers 1424..1431, written while
+  the modulator is stopped. `measure_phase_shift.py trims` measures the offsets over 12 random
+  phases and dead times, sets the trims and measures again (70 s; twice from zero). Offsets of
+  0..2460 ps came down to -32..+12 ps, +-10 ps of noise; dead times within 32 ps
+  (`results/2026-12-23_ps_trims.json`). The primary's falls never move, each is made by one tap,
+  so they keep that tap's error. The scope's skew from channel to channel has not been measured
+  and is in the trims between outputs. Trims and tables are lost when the FPGA is loaded
+  (`measure_phase_shift.py load FILE.json`).
+
+### Images that do not load (open, 2026-12-23)
+
+- Now and then the FPGA rejects a good application image and the board stays in the golden one.
+  Seen for CRC 835ca430 (at power-up on 2026-12-21, after it had run), e9bc6019 (2026-12-22, the
+  one with the .rcf), ae0db1c1 and 3dde9b1b (2026-12-23). 835ca430 and 3dde9b1b started later, the
+  same bits stored again, after a power cycle; the other two were not tried again.
+- It is the loading, not the design: golden is back after about 50 s, the design's own fallback
+  timer takes 120 s, and cfg_ERROR is set. The image had read back right from the flash. The size
+  does not matter (1 023 664 bytes loaded).
+- Cause not known. To try: a slower configuration clock (`oscillator_clock_divider`, DIV8 now),
+  many reloads in a row to count the failures. After a failure only a power cycle helps.
+- Found on the way, not the cause as far as seen: the Ethernet pins and the HyperRAM's outputs have
+  no timing constraints (Efinity's suggestions are in outflow's .pt.sdc).
+- The image that runs with the trims (3dde9b1b) was built with placement seed 3, the project has 2.
+
+- **Next:** the loading failures; the better calibration (above) or the measurement inside; the
+  temperature test; then the PSU's modulators.
 
 ## Risks
 

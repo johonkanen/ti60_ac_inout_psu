@@ -9,7 +9,7 @@ context vunit_lib.vunit_context;
 
 -- fine_edge_output with the simulation EFX_ADD (20 ps a carry): every edge comes out the same time
 -- after it was given, to half a tap (10 ps) and the 1/256 fast clock (5 ps), whatever its position; a pulse
--- changes the output twice; the table and the manual tap are used; edges too close, repeated or
+-- changes the output twice; the trims delay rises and falls; the table and the manual tap are used; edges too close, repeated or
 -- while disabled do what the entity says.
 entity fine_edge_output_tb is
   generic (runner_cfg : string);
@@ -23,6 +23,7 @@ architecture vunit_simulation of fine_edge_output_tb is
     signal pwm_clock  : std_logic := '1';
     signal enable, manual, table_write, output : std_logic := '0';
     signal edge : fine_edge := no_fine_edge;
+    signal rise_trim, fall_trim : unsigned(fine_bits - 1 downto 0) := (others => '0');
     signal manual_tap : natural range 0 to 95 := 0;
     signal table_word : unsigned(6 downto 0) := (others => '0');
     signal table_data : std_logic_vector(31 downto 0) := (others => '0');
@@ -44,7 +45,7 @@ begin
 
     dut : entity work.fine_edge_output
     generic map(g_taps_per_clock_256 => 17075)      -- 1334 / 20 taps
-    port map(pwm_clock, fast_clock, enable, edge, manual, manual_tap, pwm_clock, table_write, table_word,
+    port map(pwm_clock, fast_clock, enable, edge, rise_trim, fall_trim, manual, manual_tap, pwm_clock, table_write, table_word,
              table_data, output);
 
     main : process
@@ -99,6 +100,20 @@ begin
                     check_equal(changes, before + 2, "one pulse");
                 end loop;
                 info("worst " & time'image(worst) & ", latency " & time'image(latency));
+
+            elsif run("trims_delay_rises_and_falls") then
+                for i in 0 to 999 loop
+                    p := (i * 613) mod 2048;
+                    q := (i * 877) mod 2048;
+                    rise_trim <= to_unsigned((i * 331) mod 2048, fine_bits);
+                    fall_trim <= to_unsigned((i * 1409) mod 2048, fine_bits);
+                    clocks(1);
+                    -- from 5 clocks: a trimmed rise and an untrimmed fall come a clock closer
+                    pulse(p, q, 5 + i mod 5);
+                    check_time(rose, given_rise + ((i * 331) mod 2048) * t_pwm / 2048, 16 ps, "trimmed rise");
+                    check_time(fell, given_fall + ((i * 1409) mod 2048) * t_pwm / 2048, 16 ps, "trimmed fall");
+                    check_equal(changes, before + 2, "one pulse");
+                end loop;
 
             elsif run("the_table_and_the_manual_tap") then
                 -- rise (5 f + 3) mod 96, fall (7 f + 40) mod 96

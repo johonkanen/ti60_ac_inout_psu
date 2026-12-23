@@ -26,6 +26,8 @@ library ieee;
 --   12 R  settings applied
 --   15 R  the lines' taps
 --   16 .. 23 RW the manual pattern: output 1's rise and fall, output 2's, ...
+--   24 .. 31 RW trims, 0 .. 2047: output 1's rises and falls delayed by, output 2's, ... (write them
+--         while bit 0 of register 3 is 0: they go to the outputs as they are)
 --   32 RW the table word to write next: output (0 .. 3) x 128 + 64 for the falls + word (0 .. 63)
 --   33 W  four taps into it, a byte each; the word moves on
 --   34 R  the sum of the taps written since register 32 was
@@ -63,6 +65,8 @@ architecture rtl of fine_phase_shift_harness is
     type reg_array is array (0 to 7) of reg;
     signal pattern_r  : reg_array := (to_slv(60 * 2048), to_slv(373 * 2048), to_slv(100 * 2048), to_slv(413 * 2048),
                                       to_slv(140 * 2048), to_slv(453 * 2048), to_slv(180 * 2048), to_slv(493 * 2048));
+
+    signal trim_r : reg_array := (others => (others => '0'));
 
     type settings_record is record
         period   : unsigned(12 downto 0);
@@ -117,6 +121,8 @@ begin
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 15, to_slv(g_taps));
             for i in 0 to 7 loop
                 connect_data_to_address(bus_in, bus_out, g_base_address + 16 + i, pattern_r(i));
+                connect_data_to_address(bus_in, bus_out, g_base_address + 24 + i, trim_r(i));
+                trim_r(i)(31 downto fine_bits) <= (others => '0');
             end loop;
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 32, to_slv(to_integer(table_word)));
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 34, std_logic_vector(table_sum));
@@ -231,6 +237,8 @@ begin
             ,fast_clock  => fast_clock
             ,enable      => enable
             ,edge        => edges(i)
+            ,rise_trim   => unsigned(trim_r(2 * i)(fine_bits - 1 downto 0))
+            ,fall_trim   => unsigned(trim_r(2 * i + 1)(fine_bits - 1 downto 0))
             ,manual      => used.manual(i)
             ,manual_tap  => used.tap
             ,table_clock => clock

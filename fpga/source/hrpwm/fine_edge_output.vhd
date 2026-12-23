@@ -24,6 +24,10 @@ library efxphysicallib;
 -- the fall, hold joins in at the fall's tap two pwm clocks before, lead lets go one clock
 -- before, and hold ends at the fall. Every edge comes out the same time after it was given.
 --
+-- rise_trim and fall_trim delay every rise and every fall, by up to a pwm clock in the position's
+-- 1/2048: to line outputs up whose ways to their pins differ. Hold them still while the output
+-- is used. They come first, so what is said below of the edges' spacing is of the trimmed ones.
+--
 -- An output's edges must be fine_edge_spacing pwm clocks apart. To be safe with gates a rise too
 -- soon after a fall is left out (the output stays low) and a fall too soon after a rise waits;
 -- a rise while high and a fall while low are nothing. enable '0' takes the output low at once;
@@ -39,6 +43,8 @@ entity fine_edge_output is
         fast_clock  : in std_logic;
         enable      : in std_logic;
         edge        : in fine_edge;
+        rise_trim   : in unsigned(fine_bits - 1 downto 0) := (others => '0');
+        fall_trim   : in unsigned(fine_bits - 1 downto 0) := (others => '0');
         manual      : in std_logic;
         manual_tap  : in natural range 0 to g_taps - 1;
         table_clock : in std_logic;
@@ -85,6 +91,9 @@ architecture rtl of fine_edge_output is
         end if;
         return tap;
     end function;
+
+    -- the edge with its trim, and one that the trim has moved into the next clock
+    signal trimmed, held : fine_edge := no_fine_edge;
 
     -- what is let through, 0
     signal is_high : std_logic := '0';
@@ -142,10 +151,31 @@ begin
 
     process(pwm_clock)
         variable entry : natural range 0 to 63;
+        variable later : unsigned(fine_bits downto 0);
         variable lead_now, hold_now : word;
     begin
         if rising_edge(pwm_clock) then
             tick <= not tick;
+
+            -- the trims
+            if edge.level = '1' then
+                later := resize(edge.position, fine_bits + 1) + rise_trim;
+            else
+                later := resize(edge.position, fine_bits + 1) + fall_trim;
+            end if;
+            trimmed    <= held;
+            held.valid <= '0';
+            if edge.valid = '1' then
+                if held.valid = '1' or later(fine_bits) = '1' then
+                    held <= ('1', edge.level, later(fine_bits - 1 downto 0));
+                else
+                    trimmed <= ('1', edge.level, later(fine_bits - 1 downto 0));
+                end if;
+            end if;
+            if enable = '0' then
+                trimmed.valid <= '0';
+                held.valid    <= '0';
+            end if;
 
             -- 0: only edges that change the level, far enough apart
             taken.valid <= '0';
@@ -157,14 +187,14 @@ begin
                 waiting <= '0';
                 since   <= 0;
             elsif is_high = '0' then
-                if edge.valid = '1' and edge.level = '1' and since >= fine_edge_spacing - 1 then
-                    taken   <= edge;
+                if trimmed.valid = '1' and trimmed.level = '1' and since >= fine_edge_spacing - 1 then
+                    taken   <= trimmed;
                     is_high <= '1';
                     since   <= 0;
                 end if;
-            elsif (edge.valid = '1' and edge.level = '0') or waiting = '1' then
+            elsif (trimmed.valid = '1' and trimmed.level = '0') or waiting = '1' then
                 if since >= fine_edge_spacing - 1 then
-                    taken <= ('1', '0', edge.position);
+                    taken <= ('1', '0', trimmed.position);
                     if waiting = '1' then
                         taken.position <= (others => '0');
                     end if;

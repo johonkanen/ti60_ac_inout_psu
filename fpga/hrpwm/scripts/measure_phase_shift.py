@@ -10,9 +10,11 @@ scope and the folding are measure.py's; the reference it folds on is output 2 (C
                                taps are then timed against output 1's still ones in a second part
     measure_phase_shift.py slots [--rounds 4] --out DIR
                                the six fast clock edges in a pwm clock, how even they are
+    measure_phase_shift.py trims --out FILE.json
+                               the pins' fixed offsets measured, trimmed out and measured again
     measure_phase_shift.py tables TAPS_DIR [TAPS_DIR ...] --out FILE.json
                                the calibration tables from them (tap_table.py's choice of taps)
-    measure_phase_shift.py load FILE.json
+    measure_phase_shift.py load FILE.json                       the tables or the trims in it
     measure_phase_shift.py phase --codes=-32:33 [--step 25] [--tables FILE.json] --out DIR
                                the modulator running: the phase stepped (25: 98 ps), the
                                secondary's edges against the primary's, and the dead times
@@ -34,7 +36,7 @@ import measure as m  # noqa: E402
 
 UNIT_PS = 8000 / 2048
 REG = {"period": 0, "phase": 1, "deadtime": 2, "mode": 3, "tap": 4, "build": 8, "periods": 9, "fast_khz": 10,
-       "scheme": 11, "applied": 12, "taps": 15, "pattern": 16, "table_word": 32, "table_taps": 33, "table_sum": 34}
+       "scheme": 11, "applied": 12, "taps": 15, "pattern": 16, "trims": 24, "table_word": 32, "table_taps": 33, "table_sum": 34}
 RUN, PATTERN = 1, 2
 # the manual pattern, pwm clocks: rises and falls of outputs 1 .. 4, all at least 31 clocks apart
 PATTERN_CLOCKS = [(60, 373), (100, 413), (140, 453), (180, 493)]
@@ -72,6 +74,16 @@ class Board:
             self.post(REG["pattern"] + i, round(t * 2048))
         time.sleep(0.003)
 
+    def set_trims(self, trims):
+        """trims: output 1's rise and fall, output 2's, ... in 1/2048 clock. The outputs stop meanwhile."""
+        mode = self.read("mode")[0]
+        self.set(mode=0)
+        time.sleep(0.01)
+        for i, t in enumerate(trims):
+            if self.post(REG["trims"] + i, t) != t:
+                sys.exit(f"trim {i}: {t} not taken")
+        self.set(mode=mode)
+
     def load(self, tables):
         """tables: [{"rise": 256 taps, "fall": 256 taps}, ...] for outputs 1 .. 4."""
         taps = [t for o in tables for e in ("rise", "fall") for t in o[e]]
@@ -104,7 +116,9 @@ def edges(scope, captures, expect, reference, windows=20e-9):
                 print(f"  output {k[0]}'s {k[1]} not where expected", flush=True)
                 out[k].append(np.nan)
             else:
-                out[k].append((v - base + period / 2) % period - period / 2)
+                # -1/4 .. 3/4 of a period: no edge of the modulator or the pattern is at that limit,
+                # as output 2's rise is at half a period
+                out[k].append((v - base + period / 4) % period - period / 4)
     return {k: np.array(v) for k, v in out.items()}, period
 
 
@@ -266,6 +280,58 @@ def cmd_phase(b, a):
     print("saved", a.out)
 
 
+TRIM_ORDER = [(o, e) for o in range(1, 5) for e in ("rise", "fall")]
+
+
+def offsets(b, scope, a, points):
+    """{(output, edge): (ps from where it is set, against output 1's rise; its standard error)}, the
+    mean over phases and dead times, so that every edge is made by many taps and clock slots."""
+    d = {k: [] for k in TRIM_ORDER}
+    q, full = PERIOD * 2048 // 4, PERIOD * 2048
+    for phase, dead in points:
+        b.set(phase=phase, deadtime=dead)
+        got, _ = edges(scope, a.captures, modulated_expect(phase, dead), 1)
+        rise = {1: q + dead, 2: 3 * q + dead, 3: q + phase + dead, 4: 3 * q + phase + dead}
+        fall = {1: 3 * q, 2: q, 3: 3 * q + phase, 4: q + phase}
+        for o, e in TRIM_ORDER:
+            want = (rise if e == "rise" else fall)[o] - rise[1]
+            err = np.nanmean(got[(o, e)]) * 1e12 - want * UNIT_PS
+            d[(o, e)].append((err + full * UNIT_PS / 2) % (full * UNIT_PS) - full * UNIT_PS / 2)
+    if any(not np.isfinite(v).all() for v in d.values()):
+        sys.exit("an edge was not found: no trims from this")
+    return {k: (float(np.mean(v)), float(np.std(v, ddof=1) / np.sqrt(len(v)))) for k, v in d.items()}
+
+
+def cmd_trims(b, a):
+    """Measures the fixed offsets with the trims the board has, corrects the trims so that all edges
+    line up with the latest one, and measures again at other phases and dead times. Run it twice
+    from zero: the primary's falls never move, each has one tap, and the first trim changes which.
+    The scope's own channel and probe skew is in the offsets between outputs."""
+    rng = np.random.default_rng(5)
+    pick = lambda: [(int(rng.integers(-130000, 130000)), int(rng.integers(20000, 60000))) for _ in range(a.rounds * 3)]
+    scope = m.Scope(samples=a.samples)
+    try:
+        b.set(period=PERIOD, mode=RUN)
+        old = b.read("trims", 8)
+        before = offsets(b, scope, a, pick())
+        trims = [t - before[k][0] / UNIT_PS for k, t in zip(TRIM_ORDER, old)]
+        trims = [round(t - min(trims)) for t in trims]
+        if max(trims) > 2047:
+            sys.exit(f"offsets of more than a clock: {before}")
+        b.set_trims(trims)
+        after = offsets(b, scope, a, pick())
+    finally:
+        b.set(phase=0, deadtime=25600)
+        scope.close()
+    for k, u, t in zip(TRIM_ORDER, old, trims):
+        print(f"output {k[0]} {k[1]}: {before[k][0]:7.0f} ps +- {before[k][1]:.0f}, trim {u:4d} -> {t:4d}, then {after[k][0]:+5.0f} ps +- {after[k][1]:.0f}")
+    v = {k: x[0] for k, x in after.items()}
+    print("dead times off by " + ", ".join(f"{v[(x, 'rise')] - v[(y, 'fall')]:+.0f}" for x, y in ((1, 2), (2, 1), (3, 4), (4, 3))) + " ps")
+    with open(a.out, "w") as f:
+        json.dump({"trims": trims, "trims_before": old, **{n: {f"{o}_{e}": x[(o, e)] for o, e in TRIM_ORDER} for n, x in (("before_ps", before), ("after_ps", after))}}, f, indent=1)
+    print("saved", a.out)
+
+
 def cmd_waves(b, a):
     scope = m.Scope(samples=a.samples)
     try:
@@ -303,7 +369,7 @@ def cmd_waves(b, a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=("info", "taps", "slots", "tables", "load", "phase", "waves"))
+    ap.add_argument("command", choices=("info", "taps", "slots", "trims", "tables", "load", "phase", "waves"))
     ap.add_argument("dirs", nargs="*")
     ap.add_argument("--out")
     ap.add_argument("--captures", type=int, default=4)
@@ -320,13 +386,17 @@ def main():
     b = None if a.command == "tables" else Board()
     if a.command == "info":
         for n, r in REG.items():
-            if n not in ("pattern", "table_taps"):
+            if n not in ("pattern", "trims", "table_taps"):
                 print(f"  {m.BASE + r}  {n:11s} {b.read(n)[0]}")
     elif a.command == "load":
-        b.load(json.load(open(a.dirs[0]))["tables"])
-        print("tables loaded")
+        s = json.load(open(a.dirs[0]))
+        if "tables" in s:
+            b.load(s["tables"])
+        else:
+            b.set_trims(s["trims"])
+        print("loaded")
     else:
-        {"taps": cmd_taps, "slots": cmd_slots, "tables": cmd_tables, "phase": cmd_phase, "waves": cmd_waves}[a.command](b, a)
+        {"taps": cmd_taps, "slots": cmd_slots, "trims": cmd_trims, "tables": cmd_tables, "phase": cmd_phase, "waves": cmd_waves}[a.command](b, a)
 
 
 if __name__ == "__main__":

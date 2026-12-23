@@ -229,6 +229,23 @@ begin
                 check_equal(high(3), 84 * t_pwm, "output 3 by one tap");
                 near(high(2), span(82 * 2048 + 200), tolerance, "output 2 still by its table");
 
+            elsif run("trims_move_each_edge") then
+                dead := 10 * 2048;
+                bus_write(base + 2, dead);
+                bus_write(base + 3, 0);
+                for i in 0 to 7 loop
+                    bus_write(base + 24 + i, 100 + 211 * i);
+                end loop;
+                bus_write(base + 3, 1);
+                settle;
+                -- output o's rise 100 + 422 (o - 1) later, its fall 211 more
+                for o in 1 to 4 loop
+                    near(high(o), (period / 2 - 10) * t_pwm + span(211), tolerance, "on time");
+                end loop;
+                near((rose(2) - fell(1) + 2 * period * t_pwm) mod (period * t_pwm), span(dead + 211), tolerance, "dead time after output 1");
+                near((rose(1) - fell(2) + 2 * period * t_pwm) mod (period * t_pwm), span(dead - 633), tolerance, "dead time after output 2");
+                near((rose(3) - rose(1) + period * t_pwm) mod (period * t_pwm), span(844), tolerance, "phase");
+
             elsif run("tables_and_registers") then
                 -- output 2's falls all to tap 50, the rest as they were
                 bus_write(base + 32, 128 + 64);
