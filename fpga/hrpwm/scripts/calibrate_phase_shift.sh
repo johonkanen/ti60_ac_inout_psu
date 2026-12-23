@@ -13,4 +13,6 @@ for p in 10 12 13; do step "taps, period $p"; $PY/measure_inside.py taps --perio
 $PY/measure_inside.py tables ${R}_inside_p10 ${R}_inside_p12 ${R}_inside_p13 --out ${R}_tables.json
 step "load"; $PY/measure_phase_shift.py load ${R}_tables.json
 step "trims"; $PY/measure_phase_shift.py trims --out ${R}_trims.json
+# the trims are those the modulator ran with last: into the flash, for every start of this image
+step "store"; $PY/measure_phase_shift.py store ${R}_tables.json ${R}_trims.json
 step finished

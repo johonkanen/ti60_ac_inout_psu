@@ -80,7 +80,7 @@ def cmd_taps(a):
                 b.set(tap=int(tap))
                 data[s, tap] = b.measure(a.samples)
     with open(os.path.join(a.out, "inside.json"), "w") as f:
-        json.dump({"samples": a.samples, "period": Inside.period, "seconds": round(time.time() - t), "delays_ps": data.round(3).tolist()}, f)
+        json.dump({"image": b.image(), "samples": a.samples, "period": Inside.period, "seconds": round(time.time() - t), "delays_ps": data.round(3).tolist()}, f)
     report(data)
     print(f"{time.time() - t:.0f} s, saved {a.out}")
 
@@ -222,7 +222,7 @@ def cmd_tables(a):
             print(f"output {o} {e}: taps {min(tap)} .. {max(tap)}, left {err.std():.1f} rms, {err.min():.0f} .. {err.max():.0f}")
         tables.append(t)
     with open(a.out, "w") as f:
-        json.dump({"clock_ps": q.FAST_PS, "start_ps": start, "from": a.dirs, "slots": a.slots, "phase": a.phase, "tables": tables}, f)
+        json.dump({"image": q.image_of(a.dirs, "inside.json"), "clock_ps": q.FAST_PS, "start_ps": start, "from": a.dirs, "slots": a.slots, "phase": a.phase, "tables": tables}, f)
     print("saved", a.out)
 
 

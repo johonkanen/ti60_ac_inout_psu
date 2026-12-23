@@ -67,6 +67,9 @@ int fpga_update_install_golden(uint32_t crc, const struct flash_area *rehearsal,
 /* the FPGA fell back to the golden image: it takes no other image before a power cycle */
 bool fpga_update_fell_back(void);
 
+/* the CRC-32 of the application image running; false for a golden one or one the record is not of */
+bool fpga_update_running_image(uint32_t *crc);
+
 /*
  * Reload the FPGA from the application image now: this design and the CPU stop. Returns, with
  * an error logged, only if the FPGA did not reload.

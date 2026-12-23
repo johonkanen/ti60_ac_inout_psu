@@ -683,11 +683,18 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
   13 ps of where they were asked after the trims, as means over many phases and dead times. At one setting
   each edge keeps its taps' own error: loaded again after a reload, at the default dead time and five phases
   near 90 degrees, single edges were up to 55 ps off against output 1's rise. They hold for this image only.
+- **The calibration is loaded at every start** (2026-12-23): `measure_phase_shift.py store`, `hrpwm_calibration.c`, in
+  the guide. On the board: after an FPGA reload through golden all eight edges where they were, within 7.5 ps
+  (3 captures at 10 settings); damaged files, another image's or build's and values out of range are refused, the
+  outputs running on. Not tried: a real power cycle, the FPGA not taking a file.
+- **To find out: outputs 2, 3 and 4 are 525, 565 and 950 ps early against output 1 since that calibration** (21:35, then
+  within 13 ps; measured 23:35, still right in a check after a reload in between), rises and falls alike, with the trims and without. The trims themselves move each edge
+  by what they should (to 16 ps, but output 1's fall 44). A whole output against another looks like the probes or the scope's
+  channels; to check with two probes on one pin. No new trims before that.
 - main has the fix too (038050c). Its application image, built with Efinity 2026.2 (acda7109), loaded at its
   first upload and 30 of 30 reloads.
-- **Open: the golden image in the flash has the old circuit**, and it switches to the application at each
-  power-up; that may be the rejection of 2026-12-21. Its delays could not be read (built with an older
-  Efinity). Only JTAG writes it: build a new one from main once the fix is there.
+- **The golden image has the fix too** (2026-12-23): main's f0c4a2aa, written over the network in place of one of 9 October
+  with the old circuit, which may have been the rejection of 2026-12-21. 7 of 7 reloads through it.
 - **What was written is right:** after each of the rejections checked, a power
   cycle and a reload of the flash as it was loaded the image.
 - **Not the 3.3 V:** in two recorded rejections the pins idle at a steady 3.3 V from the switch through the

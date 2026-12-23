@@ -1,8 +1,8 @@
 #!/bin/bash
 # Put the web client of web/ into the board's flash: each file gzipped to <name>.gz in
 # the littlefs that the scope app serves, through its /files/ resource. Files of the
-# board that web/ no longer has are removed, except the collection page's scaling.json and the
-# waveform page's loop_response.json.
+# board that web/ no longer has are removed, except the collection page's scaling.json, the
+# waveform page's loop_response.json and the high-resolution PWM's hrpwm_calibration.bin.
 #   ./upload_web.sh [address]
 set -e
 address=${1:-192.168.1.207}
@@ -23,7 +23,8 @@ for name in $(curl -sS --fail "http://$address/files/" | python3 -c \
         'import json, sys; print(" ".join(f["name"] for f in json.load(sys.stdin)["files"]))'); do
     # the data collection page's scaling and the waveform page's measured loop response are
     # data, not part of the web client
-    if [[ ! " ${wanted[*]} " == *" $name "* && $name != scaling.json.gz && $name != loop_response.json.gz ]]; then
+    if [[ ! " ${wanted[*]} " == *" $name "* && $name != scaling.json.gz && $name != loop_response.json.gz \
+          && $name != hrpwm_calibration.bin ]]; then
         curl -sS --fail-with-body -X DELETE "http://$address/files/$name"
     fi
 done

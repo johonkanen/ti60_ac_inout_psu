@@ -562,6 +562,18 @@ SYS_INIT(fpga_update_boot, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
 
 /* ------------------------------------------------------------------ status */
 
+bool fpga_update_running_image(uint32_t *crc)
+{
+	struct state_record s;
+
+	if (role() != ROLE_APPLICATION || !read_state(&s) || s.version != STATE_VERSION ||
+	    s.tried != CLEARED) {
+		return false;
+	}
+	*crc = s.crc32;
+	return true;
+}
+
 int fpga_update_status(char *buf, size_t size)
 {
 	struct state_record s;

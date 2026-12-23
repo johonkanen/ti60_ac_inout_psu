@@ -15,6 +15,10 @@ scope and the folding are measure.py's; the reference it folds on is output 2 (C
     measure_phase_shift.py tables TAPS_DIR [TAPS_DIR ...] --out FILE.json
                                the calibration tables from them (tap_table.py's choice of taps)
     measure_phase_shift.py load FILE.json                       the tables or the trims in it
+    measure_phase_shift.py store TABLES.json TRIMS.json [--image CRC]
+                               both into the board's flash: its firmware loads them at every start
+                               of the image they were measured on (files from before 2026-12-24 do
+                               not name it: --image does)
     measure_phase_shift.py phase --codes=-32:33 [--step 25] [--tables FILE.json] --out DIR
                                the modulator running: the phase stepped (25: 98 ps), the
                                secondary's edges against the primary's, and the dead times
@@ -25,9 +29,11 @@ Times are set in 1/2048 of the 125 MHz pwm clock, 3.90625 ps.
 import argparse
 import json
 import os
+import struct
 import sys
 import time
 import urllib.request
+import zlib
 
 import numpy as np
 
@@ -61,6 +67,16 @@ class Board:
                                      method="POST", data=b"")
         with urllib.request.urlopen(req, timeout=5) as r:
             return json.load(r)["v"][0]
+
+    def get_json(self, path, method="GET", data=None):
+        req = urllib.request.Request(f"http://{self.address}{path}", method=method, data=data)
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.load(r)
+
+    def image(self):
+        """The CRC-32 of the application image running, as the update page shows it; None for another."""
+        f = self.get_json("/update")["fpga"]
+        return f["image"]["crc32"] if f["role"] == "application" and "image" in f else None
 
     def set(self, **values):
         """Writes settings, one after the other, and waits until the modulator uses them."""
@@ -157,7 +173,7 @@ def cmd_taps(b, a):
         b.set(tap=0, mode=RUN)
         scope.close()
     with open(os.path.join(a.out, "taps.json"), "w") as f:
-        json.dump({"fast_khz": b.fast_khz, "points": points}, f)
+        json.dump({"image": b.image(), "fast_khz": b.fast_khz, "points": points}, f)
     print("saved", a.out)
 
 
@@ -232,6 +248,14 @@ def tap_delays(dirs):
     return out
 
 
+def image_of(dirs, name):
+    """The image the measurements in dirs/name were made on, None if they do not say."""
+    images = {json.load(open(os.path.join(d, name))).get("image") for d in dirs}
+    if len(images) > 1:
+        sys.exit(f"measured on different images: {images}")
+    return images.pop()
+
+
 def cmd_tables(b, a):
     from tap_table import nearest_taps
     d = tap_delays(a.dirs)
@@ -251,7 +275,7 @@ def cmd_tables(b, a):
                   f"left {err.std():.1f} rms")
         tables.append(t)
     with open(a.out, "w") as f:
-        json.dump({"clock_ps": clock_ps, "start_ps": start, "from": a.dirs, "tables": tables}, f)
+        json.dump({"image": image_of(a.dirs, "taps.json"), "clock_ps": clock_ps, "start_ps": start, "from": a.dirs, "tables": tables}, f)
     print("saved", a.out)
 
 
@@ -339,8 +363,37 @@ def cmd_trims(b, a):
     v = {k: x[0] for k, x in after.items()}
     print("dead times off by " + ", ".join(f"{v[(x, 'rise')] - v[(y, 'fall')]:+.0f}" for x, y in ((1, 2), (2, 1), (3, 4), (4, 3))) + " ps")
     with open(a.out, "w") as f:
-        json.dump({"trims": trims, "trims_before": old, **{n: {f"{o}_{e}": x[(o, e)] for o, e in TRIM_ORDER} for n, x in (("before_ps", before), ("after_ps", after))}}, f, indent=1)
+        json.dump({"image": b.image(), "trims": trims, "trims_before": old, **{n: {f"{o}_{e}": x[(o, e)] for o, e in TRIM_ORDER} for n, x in (("before_ps", before), ("after_ps", after))}}, f, indent=1)
     print("saved", a.out)
+
+
+def cmd_store(b, a):
+    """hrpwm_calibration.c's file, written to the board and loaded from there."""
+    if len(a.dirs) != 2:
+        sys.exit("store TABLES.json TRIMS.json")
+    tables, trims = (json.load(open(f)) for f in a.dirs)
+    running = b.image()
+    for f, d in zip(a.dirs, (tables, trims)):
+        image = d.get("image") or a.image
+        if not image:
+            sys.exit(f"{f} does not say which image it was measured on: --image CRC")
+        if d.get("image") and a.image and d["image"] != a.image:
+            sys.exit(f"{f} was measured on image {d['image']}, not {a.image}")
+        if image != running:
+            sys.exit(f"{f} is image {image}'s, the board runs {running}")
+    edges_taps = [o[e] for o in tables["tables"] for e in ("rise", "fall")]
+    if any(t != t[:256] * (len(t) // 256) for t in edges_taps):
+        sys.exit("a table for each fast clock: the board's file holds one a line and edge")
+    edges_taps = [t[:256] for t in edges_taps]
+    build = b.get_json("/hrpwm_calibration")["build"]
+    data = struct.pack("<4sIII8I", b"HPCL", 1, int(running, 16), build, *trims["trims"]) + b"".join(map(bytes, edges_taps))
+    data += struct.pack("<I", zlib.crc32(data))
+    if not b.get_json("/files/hrpwm_calibration.bin", "POST", data)["ok"]:
+        sys.exit("the board did not take the file")
+    r = b.get_json("/hrpwm_calibration", "POST", b"")
+    if not r["loaded"]:
+        sys.exit(f"stored, but not loaded: {r['state']}")
+    print(f"stored and loaded: image {r['image']}, {len(data)} bytes")
 
 
 def cmd_waves(b, a):
@@ -380,7 +433,7 @@ def cmd_waves(b, a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=("info", "taps", "slots", "trims", "tables", "load", "phase", "waves"))
+    ap.add_argument("command", choices=("info", "taps", "slots", "trims", "tables", "load", "store", "phase", "waves"))
     ap.add_argument("dirs", nargs="*")
     ap.add_argument("--out")
     ap.add_argument("--captures", type=int, default=4)
@@ -392,6 +445,7 @@ def main():
     ap.add_argument("--rounds", type=int, default=4)
     ap.add_argument("--taps", default="32,44,56,68,80,92", help="slots: the taps they are launched by")
     ap.add_argument("--tables")
+    ap.add_argument("--image", help="store: the CRC-32 of the image the files were measured on")
     ap.add_argument("--show", action="store_true")
     a = ap.parse_args()
     b = None if a.command == "tables" else Board()
@@ -407,7 +461,7 @@ def main():
             b.set_trims(s["trims"])
         print("loaded")
     else:
-        {"taps": cmd_taps, "slots": cmd_slots, "trims": cmd_trims, "tables": cmd_tables, "phase": cmd_phase, "waves": cmd_waves}[a.command](b, a)
+        {"taps": cmd_taps, "slots": cmd_slots, "trims": cmd_trims, "tables": cmd_tables, "store": cmd_store, "phase": cmd_phase, "waves": cmd_waves}[a.command](b, a)
 
 
 if __name__ == "__main__":

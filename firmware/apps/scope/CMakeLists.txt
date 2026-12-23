@@ -20,7 +20,7 @@ target_include_directories(app PRIVATE ${GIT_VERSION_DIR})
 target_include_directories(app PRIVATE ${ZEPHYR_BASE}/subsys/net/lib/websocket)
 # the FPGA's scope_capture where the board has it, else the software stand-in
 if(CONFIG_SCOPE_CAPTURE_HW)
-  target_sources(app PRIVATE src/capture_hw.c src/hrpwm_regs.c)
+  target_sources(app PRIVATE src/capture_hw.c src/hrpwm_regs.c src/hrpwm_calibration.c)
   target_sources_ifdef(CONFIG_SCOPE_STREAM app PRIVATE src/stream.c)
 else()
   target_sources(app PRIVATE src/capture_sim.c)

@@ -141,9 +141,15 @@ Needed after every build, and each line needs its own table: another place on th
 3. **Trims**, with a scope: each pin's fixed delay, taken out by `rise_trim` and `fall_trim`. The scope's skew between channels
    goes into them, so measure that first if absolute alignment matters.
 
-`calibrate_phase_shift.sh PREFIX` does all three in about 4 minutes. **The outputs switch at 9.6..12.5 MHz in step 1: never with a
-power stage connected.** Tables and trims are lost when the FPGA is loaded, and nothing loads them at
-power-up yet: a product must store them.
+`calibrate_phase_shift.sh PREFIX` does all three in about 4 minutes and stores the result. **The outputs switch at 9.6..12.5 MHz in step 1: never with a
+power stage connected.** 
+
+The FPGA loses tables and trims with every reload and power cycle. The script's last step (`measure_phase_shift.py
+store TABLES.json TRIMS.json`) puts both into a file in the board's flash, with the CRC-32 and build of the image they were
+measured on, and the firmware (`firmware/apps/scope/src/hrpwm_calibration.c`) loads it at every start before anything
+else uses the modulator: outputs low, write, read back, run. For another image, or with a damaged file, it loads nothing (even
+tables); if the FPGA does not take it the outputs stay low. `GET /hrpwm_calibration` tells. In a power supply, start
+the gates only once it says loaded.
 
 The block can hold a table for each of the six fast clocks (`measure_inside.py tables --phase`). It is not
 worth it: 12.8 to 11.8 ps rms, and it holds only for what the outputs were doing when measured.

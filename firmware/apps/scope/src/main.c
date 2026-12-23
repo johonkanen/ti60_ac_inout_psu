@@ -172,6 +172,12 @@ HTTP_RESOURCE_DEFINE(files_resource, scope_service, "/files/*", &http_files_reso
 /* the high-resolution PWM test registers, for scripts (hrpwm_regs.c) */
 extern struct http_resource_detail_dynamic hrpwm_reg_resource;
 HTTP_RESOURCE_DEFINE(reg_resource, scope_service, "/reg", &hrpwm_reg_resource.common);
+
+/* its calibration from the flash (hrpwm_calibration.c) */
+extern struct http_resource_detail_dynamic hrpwm_calibration_resource;
+HTTP_RESOURCE_DEFINE(hrpwm_calibration, scope_service, "/hrpwm_calibration",
+		     &hrpwm_calibration_resource.common);
+void hrpwm_calibration_load(void);
 #endif
 /* the web client: everything the others do not take. A resource, not the service's fallback:
  * the server releases a dynamic resource whose transfer broke off (a reset connection) only
@@ -281,6 +287,7 @@ int main(void)
 	}
 	scope_settings_load();
 	capture_scaler_init();
+	hrpwm_calibration_load();
 	if (fs_stat(WEB_ROOT "/index.html.gz", &entry) != 0) {
 		printk("no web client in flash yet: apps/scope/upload_web.sh <address>\n");
 	}
