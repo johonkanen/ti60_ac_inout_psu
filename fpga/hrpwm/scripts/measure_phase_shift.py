@@ -8,7 +8,9 @@ scope and the folding are measure.py's; the reference it folds on is output 2 (C
                                every output's line, tap by tap, all four at once: the manual pattern,
                                every edge 250 ns or more from the others, output 2 too, whose own
                                taps are then timed against output 1's still ones in a second part
-    measure_phase_shift.py tables --out FILE.json TAPS_DIR [TAPS_DIR ...]
+    measure_phase_shift.py slots [--rounds 4] --out DIR
+                               the six fast clock edges in a pwm clock, how even they are
+    measure_phase_shift.py tables TAPS_DIR [TAPS_DIR ...] --out FILE.json
                                the calibration tables from them (tap_table.py's choice of taps)
     measure_phase_shift.py load FILE.json
     measure_phase_shift.py phase --codes=-32:33 [--step 25] [--tables FILE.json] --out DIR
@@ -142,6 +144,54 @@ def cmd_taps(b, a):
     print("saved", a.out)
 
 
+def cmd_slots(b, a):
+    """The six fast clock edges of a pwm clock: every edge launched from each in turn, by one tap,
+    against a still output, the slots taken in turn --rounds times. Were the fast clock even, they
+    would be a sixth of a clock apart."""
+    os.makedirs(a.out, exist_ok=True)
+    scope = m.Scope(samples=a.samples)
+    points = []
+    try:
+        b.set(period=PERIOD, tap=a.tap)
+        for _ in range(a.rounds):
+            for moving, still in (((1, 3, 4), 2), ((2,), 1)):
+                for slot in range(6):
+                    # a third of a 1/256 fast clock into the slot, clear of its limits
+                    at = [(r + (slot / 6 + 0.001 if o + 1 in moving else 0), f + (slot / 6 + 0.001 if o + 1 in moving else 0))
+                          for o, (r, f) in enumerate(PATTERN_CLOCKS)]
+                    b.set_pattern(at)
+                    b.set(mode=RUN | PATTERN | sum(1 << (3 + o) for o in moving))
+                    expect = {o + 1: tuple(((t - PATTERN_CLOCKS[1][0]) % PERIOD) * 8e-9 for t in at[o]) for o in range(4)}
+                    got, _ = edges(scope, a.captures, expect, still)
+                    points.append({"slot": slot, "outputs": list(moving),
+                                   **{f"{o}_{e}": stats(got[(o, e)]) for o in moving for e in ("rise", "fall")}})
+    finally:
+        b.set_pattern(PATTERN_CLOCKS)
+        b.set(tap=0, mode=RUN)
+        scope.close()
+    with open(os.path.join(a.out, "slots.json"), "w") as f:
+        json.dump({"fast_khz": b.fast_khz, "tap": a.tap, "points": points}, f)
+    for k, v in slot_errors([a.out]).items():
+        print(f"output {k[0]} {k[1]}: " + " ".join(f"{x:+6.1f}" for x in v[0]) + f"  ps, +- {v[1]:.1f}")
+
+
+def slot_errors(dirs):
+    """{(output, edge): (6 errors against even slots, mean 0 (ps), their standard error)}."""
+    d = {}
+    for path in dirs:
+        for p in json.load(open(os.path.join(path, "slots.json")))["points"]:
+            for o in p["outputs"]:
+                for e in ("rise", "fall"):
+                    d.setdefault((o, e), [[] for _ in range(6)])[p["slot"]].append(p[f"{o}_{e}"]["ps"] - p["slot"] * FAST_PS)
+    out = {}
+    for k in sorted(d):
+        v = np.array(d[k])
+        v = v - v.mean(axis=0)
+        n = v.shape[1]
+        out[k] = (v.mean(axis=1), float(np.sqrt(v.var(axis=1, ddof=1).mean() / n)) if n > 1 else float("nan"))
+    return out
+
+
 def tap_delays(dirs):
     """{(output, edge): 96 delays (ps), sweeps averaged}, from each line's own straight-line tap 0."""
     d = {}
@@ -253,7 +303,7 @@ def cmd_waves(b, a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=("info", "taps", "tables", "load", "phase", "waves"))
+    ap.add_argument("command", choices=("info", "taps", "slots", "tables", "load", "phase", "waves"))
     ap.add_argument("dirs", nargs="*")
     ap.add_argument("--out")
     ap.add_argument("--captures", type=int, default=4)
@@ -262,6 +312,8 @@ def main():
     ap.add_argument("--step", type=int, default=25)
     ap.add_argument("--phase", type=int, default=80000, help="the phase the codes are counted from; waves: the phase")
     ap.add_argument("--deadtime", type=int, default=25600)
+    ap.add_argument("--rounds", type=int, default=4)
+    ap.add_argument("--tap", type=int, default=40, help="slots: the tap all are launched by")
     ap.add_argument("--tables")
     ap.add_argument("--show", action="store_true")
     a = ap.parse_args()
@@ -274,7 +326,7 @@ def main():
         b.load(json.load(open(a.dirs[0]))["tables"])
         print("tables loaded")
     else:
-        {"taps": cmd_taps, "tables": cmd_tables, "phase": cmd_phase, "waves": cmd_waves}[a.command](b, a)
+        {"taps": cmd_taps, "slots": cmd_slots, "tables": cmd_tables, "phase": cmd_phase, "waves": cmd_waves}[a.command](b, a)
 
 
 if __name__ == "__main__":

@@ -588,6 +588,45 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   and the PSU's modulators. Before (done): ~~close the hole~~ (more taps or a better placed tree), the injection design
   without a tree, the drift with temperature, and the line in a PWM (rise and fall lines).
 
+## The reusable block and the phase shift modulator (2026-12-23)
+
+- **`fine_edge_output`** (`fpga/source/hrpwm/`): one output for any PWM on a 125 MHz clock. In: an
+  edge (level, position in 1/2048 of the clock) and an enable; out: the pin, a fixed time later,
+  to a tap of about 21 ps. Registers in front of everything, the coarse edge placed inside on a
+  750 MHz clock (6 x 125 from the same PLL, PLL_BR0, so the paths between are timed), a table of
+  taps for rises and one for falls. Edges of an output are at least 4 clocks (32 ns) apart; a rise
+  sooner after a fall is left out, a fall sooner after a rise waits. About 380 registers, 315
+  LUTs, 109 adders, 4 RAMs. An output is added in `make_fine_edge_constraints.py` (LINES).
+- **`fine_phase_shift_modulator`**: two half bridge legs as `dhb_modulator_pkg` has them, phase and
+  dead time in 3.9 ps. Every edge once a period in the same order at any phase (|phase| up to a
+  quarter period less the dead time and 64 ns), so a jump of the phase skips and repeats nothing.
+  `fine_phase_shift_harness`: registers 1400.. (scheme 2), outputs 1..4 on CH1..CH4: primary high,
+  primary low, secondary high, secondary low. The earlier harness is at commit 9853643.
+- **Lines:** four, three of them in new places (x 212, y 8, 112, 216; x 184, y 200). In the model
+  every step of every line is 21 ps and all clocks close (fast 0.018 ns, 125 to 750 MHz 0.494).
+  Placement and a limit for each tap, no routing lock. The FPGA was full (98.6 %): the LCD and the
+  touch screen are left out (`with_panel` in `tsemac_soc_top.vhd`).
+- **On the board** (image CRC 1a99f51b, `results/2026-12-23_phase_shift_waves.png`): phase and dead
+  time are as set to fixed offsets from pin to pin (from the primary high's turn on 0.3..2.5 ns,
+  e.g. 100 ns of dead time measured 98.2 and 100.9); they do not depend on the setting and are to
+  be trimmed out. Phase stepped by 98 ps over 6.2 ns: error -42..+47 ps, 19 ps rms (16 less the
+  noise), no step backwards (`results/2026-12-23_phase_shift.png`).
+- **Does a calibration carry over?** In the same place, yes: output 4's line has the unevenness of
+  the single line there before, with other logic and clocks around it (correlation 0.72 and 0.77,
+  noise included). To another place, no: rises of different lines are unrelated, falls share only
+  the odd/even pattern (+-14 ps). Every line needs its own table.
+- **The calibrated tables gained next to nothing here** (secondary's edges 16..20 ps rms less the
+  noise with even tables, 14..19 with calibrated). Why, as far as the data shows: a tap's delay was
+  known to about 10 ps only (two sweeps, noisier than the single line's), so the tables follow
+  noise; and a disturbance in step with the 125 MHz clock moves edges by about 9 ps rms depending
+  on where in the 8 ns they fall (slot 4 of the 6 is 10..20 ps late; `measure_phase_shift.py
+  slots`). The single line's 800 MHz clock was in no step with 125 MHz, so there it averaged out.
+  Better: more sweeps a tap (four times the captures, about 70 minutes, halves the noise), or a
+  measurement inside the FPGA; and a table over the whole 8 ns, 1536 entries, which would fit the
+  RAMs already used.
+- **Next:** trims for the fixed offsets; the better calibration (above) or the measurement inside;
+  the temperature test; then the PSU's modulators.
+
 ## Risks
 
 - The scope may not reach the 10 ps range even with averaging: the ADP3450's interpolation
