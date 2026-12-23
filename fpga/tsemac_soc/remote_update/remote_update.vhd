@@ -62,6 +62,8 @@ architecture rtl of remote_update is
     signal timer     : natural range 0 to enable_clocks := 0;
     signal image     : std_logic_vector(1 downto 0) := "00";
     signal error_sync : std_logic_vector(1 downto 0) := "00";
+    signal enable_register : std_logic := '0';
+    signal config_register : std_logic := '0';
 
     signal fallback_armed : boolean := g_fallback_seconds > 0;
     signal seconds_left   : natural range 0 to 65535 := g_fallback_seconds;
@@ -134,8 +136,25 @@ begin
         end if;
     end process;
 
+    -- Each straight from a register of its own. cfg_CONFIG is asynchronous: decoded from the state
+    -- (an AND of its two bits) it could give a short pulse from selecting (01) to enabling (10),
+    -- as long as the build's routing made the falling bit late, before cfg_CBSEL was latched.
+    process(clock)
+    begin
+        if rising_edge(clock) then
+            enable_register <= '0';
+            config_register <= '0';
+            if state = enabling or state = configuring then
+                enable_register <= '1';
+            end if;
+            if state = configuring then
+                config_register <= '1';
+            end if;
+        end if;
+    end process;
+
     cfg_CBSEL  <= image;
-    cfg_ENA    <= '1' when state = enabling or state = configuring else '0';
-    cfg_CONFIG <= '1' when state = configuring else '0';
+    cfg_ENA    <= enable_register;
+    cfg_CONFIG <= config_register;
 
 end architecture rtl;
