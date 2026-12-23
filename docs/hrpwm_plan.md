@@ -576,7 +576,15 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   good; the delay per tap was 1.3 % (rise) and 1.0 % (fall) longer, 13..17 ps over a clock.
   Whether that is temperature is not known. The table is in block RAM or registers of the image:
   it is gone after a reload, and nothing loads it at power-up yet.
-- Next for scheme C: the drift with temperature, period-to-period changes,
+- **To do later (the user, 2026-12-23): the temperature test.** It decides whether one stored table
+  will do or the line must correct itself while it runs. Between 2026-12-22 and -23 the delay per
+  tap moved by 1.0..1.3 % (13..17 ps over a clock), cause unknown. Warm the board gently (a
+  hairdryer or a heat gun on low) with a thermometer at the FPGA, and at each temperature, once
+  steady: a tap sweep (`measure.py sweep --what tap`, 4.5 minutes) for the slope and the
+  unevenness, and one PWM sweep with a table made cold. Questions: ps per tap per kelvin; is it
+  one factor for all taps (then a table and one number that follows it are enough); does the
+  fixed way to the pin drift too. Note the supply voltage, which moves the delay as well.
+- Next for scheme C: the drift with temperature (above), period-to-period changes,
   and the PSU's modulators. Before (done): ~~close the hole~~ (more taps or a better placed tree), the injection design
   without a tree, the drift with temperature, and the line in a PWM (rise and fall lines).
 
