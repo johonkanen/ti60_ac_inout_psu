@@ -60,9 +60,12 @@ after the next power cycle, and either way the board stays reachable for another
 After a fallback the FPGA loads no other image before a power cycle. A new golden
 image (`images/golden_update.bin`, from a commit without changes) goes the same way: it runs
 on trial in the application image's place, and once it has worked the Update page can copy it
-over the golden one. That last step needs `CONFIG_FW_UPDATE_FPGA_GOLDEN=y`; without it the
-copy is only rehearsed, in the standby firmware slot. Leave it off until a board has been seen
-starting without an image at address 0, with JTAG at hand. `flash.sh` writes
+over the golden one (10 s; keep the power on). A power cut during the copy starts the tested
+image in the application's place, seen with the first 4 KB of the golden one erased; only
+while those first 4 KB themselves are cleared or written, some tens of ms, could it take JTAG
+to recover. Upload the application image again afterwards. `CONFIG_FW_UPDATE_FPGA_GOLDEN=n`
+only rehearses the copy, in the standby firmware slot: for a board not yet seen starting
+without an image at address 0. `flash.sh` writes
 `images/flash.hex`, once, with the power supply off.
 
 After a crash the firmware restarts by itself, also when the crash report crashes
