@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")"
 
-EFINITY_SETUP=${EFINITY_SETUP:-$HOME/efinity/2026.1/bin/setup.sh}
+EFINITY_SETUP=${EFINITY_SETUP:-$HOME/efinity/2026.2/bin/setup.sh}
 unset NO_PROXY   # Efinity's configparser chokes on both no_proxy and NO_PROXY being set
 source "$EFINITY_SETUP"
 

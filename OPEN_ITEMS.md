@@ -125,9 +125,14 @@ item when it is done; the commit that does it says so.
 
 ## Board, images and network
 
-- The golden image in flash is old: it still has the Efinix Ethernet and drives GPIOR_21 (the
-  output leg 2 high side flywire) weakly high, so keep the gate supplies off on it. Rebuilding
-  and flashing it needs JTAG, with the power stage off.
+- The golden image in flash is from this repository since 2026-12-23 (commit 038050c, CRC-32
+  f0c4a2aa), written over the network after a trial in the application image's place; before it
+  was one of 9 October with the Efinix Ethernet and HyperRAM controllers, on boards not updated.
+- 2026-12-23: the CPU crashed once by executing something other than the (intact) code in RAM:
+  faults at two harmless instructions 4 KB apart, the same row of the instruction cache, with
+  the HRPWM image, within the minutes a JTAG adapter was being plugged in. Not reproduced in
+  some 10000 connections. The firmware records the first fault since (crash_record.h): look at
+  `crash` in GET /update after an unexplained restart.
 - A network FPGA reload from the application image sometimes falls back to golden; power
   cycling and reinstalling the same file has always worked.
 - The PHY sometimes stops answering MDIO (every address reads 0xffff, the PHY driver fails at
@@ -149,13 +154,12 @@ item when it is done; the commit that does it says so.
   (main.c) restarts the firmware should the receive packets stay used up for 10 s; its restarts
   show on the face panel ("r"). The websocket race is worth reporting to Zephyr (a draft
   issue was written, not filed).
-- **The golden image still has Efinix's HyperRAM controller**, which corrupts DMA transfers on
-  the HyperRAM's second die (0x02000000 up; 2026-10-11). The application image has ours
-  (hVHDL_memory_library's hyperram_core.vhd, native, behind hyperram_axi.vhd's AXI3 port
-  since 2026-10-13) since then, and the scope stream's
-  ring is on the second die (32 MB, half a second at 3.9 MS/s). On the golden image the
-  firmware refuses the stream (capture_stream_ram_usable(): register 1336, our controller's
-  calibration status). Rebuilding and flashing the golden image needs JTAG (with the power stage off).
+- Efinix's HyperRAM controller corrupts DMA transfers on the HyperRAM's second die (0x02000000
+  up; 2026-10-11). Our images have ours (hVHDL_memory_library's hyperram_core.vhd, native,
+  behind hyperram_axi.vhd's AXI3 port) since 2026-10-13, and the scope stream's ring is on the
+  second die (32 MB, half a second at 3.9 MS/s). On an image with Efinix's, a golden one from
+  before that, the firmware refuses the stream (capture_stream_ram_usable(): register 1336,
+  our controller's calibration status).
 - hyperram_axi's state is readable at registers 1336 (calibration: phases that passed, the
   one chosen), 1337 (read timeouts: the calibration's failing phases give 2..4), 1338..1339
   (core state, queue, buffers). Under JTAG, with the CPU stuck on the memory, `reset halt`

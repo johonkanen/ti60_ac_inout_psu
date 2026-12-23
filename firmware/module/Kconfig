@@ -1,5 +1,6 @@
 rsource "drivers/ethernet/Kconfig"
 rsource "drivers/spi/Kconfig"
+rsource "lib/crash_record/Kconfig"
 rsource "lib/fw_update/Kconfig"
 rsource "lib/http_files/Kconfig"
 rsource "lib/register_bus/Kconfig"

@@ -1,3 +1,4 @@
+add_subdirectory_ifdef(CONFIG_CRASH_RECORD crash_record)
 add_subdirectory_ifdef(CONFIG_FW_UPDATE fw_update)
 add_subdirectory_ifdef(CONFIG_HTTP_FILES http_files)
 add_subdirectory_ifdef(CONFIG_REGISTER_BUS register_bus)

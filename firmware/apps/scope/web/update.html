@@ -22,8 +22,9 @@
     <p class="note">FPGA: the golden image at power-up switches to the application image, which
       an upload replaces. A new application image is tried once and counts as working after it
       has run 10 s; if it fails to load or hangs, the golden image stays (after a power cycle
-      for a hang), and it can take another upload. The golden image itself is never written
-      over the network.</p>
+      for a hang), and it can take another upload. A new golden image (golden_update.bin) is
+      run on trial in the application image's place first; only when it has worked can it
+      replace the golden one.</p>
     <div id="fpga" class="status"></div>
     <table id="slots">
       <thead><tr><th>Slot</th><th>State</th><th>Sequence</th><th>Size</th><th>CRC-32</th></tr></thead>
@@ -32,6 +33,7 @@
     <div class="row">
       <input id="image" type="file" accept=".bin">
       <button id="install" class="primary" disabled>Install</button>
+      <button id="install_golden" hidden>Replace the golden image with the tested one</button>
     </div>
     <div id="image_info" class="note"></div>
     <progress id="progress" max="1" value="0" hidden></progress>

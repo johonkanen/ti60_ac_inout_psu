@@ -32,6 +32,9 @@
 #ifdef CONFIG_FW_UPDATE_FPGA
 #include <fpga_update.h>
 #endif
+#ifdef CONFIG_CRASH_RECORD
+#include <crash_record.h>
+#endif
 
 LOG_MODULE_REGISTER(fw_update, LOG_LEVEL_INF);
 
@@ -52,6 +55,7 @@ enum kind {
 	KIND_IMAGE,
 	KIND_LOADER,
 	KIND_FPGA,
+	KIND_GOLDEN,
 };
 
 static struct {
@@ -178,6 +182,14 @@ static int check_start(const uint8_t *data, size_t len)
 		update.kind = KIND_FPGA;
 		return 0;
 	}
+	/* the order to install the golden image on trial: this and its CRC-32, little endian */
+	if (memcmp(data, "TI60GOLD", 8) == 0 && IS_ENABLED(CONFIG_FW_UPDATE_FPGA)) {
+		if (len != 12) {
+			return fail("not the 12 bytes that install the golden image", -EINVAL);
+		}
+		update.kind = KIND_GOLDEN;
+		return 0;
+	}
 	if (memcmp(data, "Version: ", 9) == 0) {
 		return fail("a bare bitstream: send images/application_update.bin", -EINVAL);
 	}
@@ -231,6 +243,14 @@ int fw_update_write(const uint8_t *data, size_t len)
 			return fail(error, ret);
 		}
 		update.size += len;
+		return 0;
+	}
+	if (update.kind == KIND_GOLDEN) {
+		if (update.size) {
+			return fail("not the 12 bytes that install the golden image", -EINVAL);
+		}
+		update.crc = sys_get_le32(data + 8);
+		update.size = len;
 		return 0;
 	}
 #endif
@@ -342,7 +362,7 @@ int fw_update_finish(void)
 	if (update.error) {
 		return -EINVAL;
 	}
-	if (update.size < 64) {
+	if (update.size < 64 && update.kind != KIND_GOLDEN) {
 		return fail("nothing to install received", -EINVAL);
 	}
 #ifdef CONFIG_FW_UPDATE_FPGA
@@ -355,6 +375,16 @@ int fw_update_finish(void)
 		}
 		update.size = fpga_update_size();
 		update.crc = fpga_update_crc();
+		return 0;
+	}
+	if (update.kind == KIND_GOLDEN) {
+		const char *error = NULL;
+
+		ret = fpga_update_install_golden(update.crc, update.slot, &error);
+		if (ret) {
+			return fail(error, ret);
+		}
+		update.size = fpga_update_size();
 		return 0;
 	}
 #endif
@@ -412,7 +442,7 @@ static void reboot(struct k_work *work)
 
 static K_WORK_DELAYABLE_DEFINE(reboot_work, reboot);
 
-static char reply[640];
+static char reply[1024];
 
 static int status_reply(void)
 {
@@ -432,6 +462,10 @@ static int status_reply(void)
 #ifdef CONFIG_FW_UPDATE_FPGA
 	len += snprintf(reply + len, sizeof(reply) - len, ",\"fpga\":");
 	len += fpga_update_status(reply + len, sizeof(reply) - len);
+#endif
+#ifdef CONFIG_CRASH_RECORD
+	len += snprintf(reply + len, sizeof(reply) - len, ",\"crash\":");
+	len += crash_record_json(reply + len, sizeof(reply) - len);
 #endif
 	len += snprintf(reply + len, sizeof(reply) - len, "}\n");
 	return MIN(len, sizeof(reply) - 1);
@@ -493,6 +527,12 @@ static int update_cb(struct http_client_ctx *client, enum http_transaction_statu
 			 "{\"ok\":true,\"kind\":\"fpga\",\"size\":%u,\"crc32\":\"%08x\","
 			 "\"message\":\"%s\"}\n",
 			 update.size, update.crc, reboot_after ? "reconfiguring" : "power cycle");
+	} else if (ok && update.kind == KIND_GOLDEN) {
+		snprintf(reply, sizeof(reply),
+			 "{\"ok\":true,\"kind\":\"golden\",\"size\":%u,\"crc32\":\"%08x\","
+			 "\"message\":\"%s\"}\n",
+			 update.size, update.crc,
+			 IS_ENABLED(CONFIG_FW_UPDATE_FPGA_GOLDEN) ? "golden installed" : "rehearsed");
 	} else if (ok && update.kind == KIND_LOADER) {
 		snprintf(reply, sizeof(reply),
 			 "{\"ok\":true,\"size\":%u,\"crc32\":\"%08x\",\"message\":\"loader "

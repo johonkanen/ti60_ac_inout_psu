@@ -2,6 +2,7 @@
 // (which cannot be used safely while the power supply runs).
 //   GET /update            the slots, JSON
 //   POST /update           zephyr.bin or loader.bin; an image makes the board reboot into it
+//   POST /update           "TI60GOLD" and a CRC-32: the golden image on trial goes over the golden one
 //   GET /files/            the web pages in the board's flash
 //   POST /files/<name>.gz  a page, gzipped; DELETE removes one
 'use strict';
@@ -36,10 +37,10 @@ function setStatus(id, text, error = false) {
 function describeFpga(f) {
   if (!f || f.role === 'none') return '';
   const i = f.image;
-  const image = i ? `application image ${i.sequence} (${i.size} bytes, CRC-32 ${i.crc32}, ` +
+  const image = i ? `${i.role === 'golden' ? 'golden image on trial,' : 'application image'} ${i.sequence} (${i.size} bytes, CRC-32 ${i.crc32}, ` +
     `${i.confirmed ? 'working' : i.failed ? 'failed to load' : i.tried ? 'tried, not yet working' : 'not tried'})`
     : 'no application image';
-  if (f.role === 'application') return `FPGA: running the ${image}`;
+  if (f.role === 'application' || f.on_trial) return `FPGA: running the ${image}`;
   return `FPGA: running the golden image` +
     (f.fell_back ? ' after an application image failed to load (a new one loads after a power cycle)' : '') +
     `; ${image}`;
@@ -64,8 +65,8 @@ async function waitForFpga(result) {
   await showSlots();
   const f = reply.fpga || {};
   const seconds = ((performance.now() - started) / 1000).toFixed(0);
-  if (f.role === 'application' && f.image && f.image.crc32 === result.crc32) {
-    setStatus('update_status', `done: the FPGA runs the new application image, back after ${seconds} s; ` +
+  if ((f.role === 'application' || f.on_trial) && f.image && f.image.crc32 === result.crc32) {
+    setStatus('update_status', `done: the FPGA runs the new image, back after ${seconds} s; ` +
               'it counts as working after 10 s');
     setTimeout(showSlots, 11000);
   } else {
@@ -77,6 +78,9 @@ async function waitForFpga(result) {
 async function showSlots() {
   const reply = await (await fetch('/update', {cache: 'no-store'})).json();
   $('fpga').textContent = describeFpga(reply.fpga);
+  const i = reply.fpga && reply.fpga.image;
+  $('install_golden').hidden = !(i && i.role === 'golden' && i.confirmed && !i.failed);
+  $('install_golden').dataset.crc = i ? i.crc32 : '';
   $('slots').querySelector('tbody').innerHTML = reply.slots.map((s, i) => {
     const state = i === reply.running ? 'running' : !s.valid ? 'empty' : s.intact ? 'standby' : 'damaged';
     return `<tr${i === reply.running ? ' class="current"' : ''}><td>${i}</td><td>${state}</td>
@@ -88,7 +92,7 @@ async function showSlots() {
 // what the board will make of it, the same checks it does (fw_update.c)
 function kindOf(data) {
   if (data.length >= 64 && new TextDecoder().decode(data.subarray(0, 8)) === 'TI60FPGA') {
-    return new DataView(data.buffer).getUint32(12, true) === 1 ? 'an FPGA application image' : null;
+    return ['an FPGA golden image, to be tried first', 'an FPGA application image'][new DataView(data.buffer).getUint32(12, true)] || null;
   }
   if (new TextDecoder().decode(data.subarray(0, 9)) === 'Version: ') {
     return null;    // a bare bitstream: application_update.bin is the one
@@ -114,7 +118,7 @@ $('image').addEventListener('change', async () => {
   const data = new Uint8Array(await file.arrayBuffer());
   const kind = kindOf(data);
   image = {name: file.name, data, crc: crc32(data), kind};
-  if (kind === 'an FPGA application image') {
+  if (kind && kind.startsWith('an FPGA')) {
     // what the board reports is the CRC-32 of the image, after our header
     image.crc = new DataView(data.buffer).getUint32(24, true).toString(16).padStart(8, '0');
   }
@@ -204,6 +208,29 @@ $('install').onclick = async () => {
     $('progress').hidden = true;
     $('image').disabled = false;
     $('install').disabled = !image || !image.kind;
+  }
+};
+
+// the golden image on trial, seen working, over the golden image
+$('install_golden').onclick = async () => {
+  const crc = $('install_golden').dataset.crc;
+  if (!confirm(`Replace the golden FPGA image with the tested ${crc}? Keep the power on for half a minute.`)) return;
+  $('install_golden').disabled = true;
+  setStatus('update_status', 'copying it over the golden image; keep the power on…');
+  try {
+    const order = new Uint8Array(12);
+    order.set(new TextEncoder().encode('TI60GOLD'));
+    new DataView(order.buffer).setUint32(8, parseInt(crc, 16), true);
+    const result = JSON.parse((await upload('/update', order, () => {})).text);
+    if (!result.ok) throw new Error(result.message);
+    setStatus('update_status', result.message === 'rehearsed'
+      ? 'rehearsed in the standby firmware slot: this firmware may not write the golden image itself'
+      : 'the golden image is replaced and checked; upload the application image again');
+  } catch (e) {
+    setStatus('update_status', `failed: ${e.message}`, true);
+  } finally {
+    $('install_golden').disabled = false;
+    await showSlots();
   }
 };
 

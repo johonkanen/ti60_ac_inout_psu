@@ -27,6 +27,19 @@ config FW_UPDATE_FPGA
 	  tsemac_soc goes to the FPGA application image and the FPGA reloads
 	  from it; at boot the golden image switches to it. No JTAG needed.
 
+config FW_UPDATE_FPGA_GOLDEN
+	bool "Let a tested golden image be installed over the network"
+	default y
+	depends on FW_UPDATE_FPGA
+	depends on $(dt_nodelabel_enabled,fpga_golden_partition)
+	help
+	  fpga_update_install_golden() writes the golden image. Without it the
+	  same copy goes to the firmware slot that is not running, a
+	  rehearsal, and that slot's firmware is lost. A power cut during the
+	  copy is safe only if the FPGA starts from the application partition
+	  with no image at address 0, seen on ti60_psu_eth (2026-12-23). For
+	  another board say n until it has been seen there, with JTAG at hand.
+
 config FW_UPDATE_FPGA_CONFIRM_S
 	int "Seconds an application image runs, with the network up, before it counts as working"
 	default 10

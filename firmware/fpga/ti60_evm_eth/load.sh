@@ -7,7 +7,7 @@
 set -e
 elf=$(realpath "$1")
 cd "$(dirname "$0")"
-OPENOCD=${OPENOCD:-$HOME/efinity/2026.1/debugger/openocd/bin/openocd}
+OPENOCD=${OPENOCD:-$HOME/efinity/2026.2/debugger/openocd/bin/openocd}
 "$OPENOCD" -f openocd.cfg -c "init; targets fpga_spinal.cpu0; reset halt; targets fpga_spinal.cpu1; halt;
     targets fpga_spinal.cpu0; load_image $elf; verify_image $elf;
     targets fpga_spinal.cpu1; resume 0x01000000; targets fpga_spinal.cpu0; resume 0x01000000; shutdown" 2>&1 \
