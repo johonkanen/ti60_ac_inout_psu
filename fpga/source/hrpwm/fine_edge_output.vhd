@@ -28,6 +28,9 @@ library efxphysicallib;
 -- 1/2048: to line outputs up whose ways to their pins differ. Hold them still while the output
 -- is used. They come first, so what is said below of the edges' spacing is of the trimmed ones.
 --
+-- marker is the output's level by whole fast clocks, before the line: fine_edge_meter measures the
+-- line's delay from it.
+--
 -- An output's edges must be fine_edge_spacing pwm clocks apart. To be safe with gates a rise too
 -- soon after a fall is left out (the output stays low) and a fall too soon after a rise waits;
 -- a rise while high and a fall while low are nothing. enable '0' takes the output low at once;
@@ -51,7 +54,9 @@ entity fine_edge_output is
         table_write : in std_logic;
         table_word  : in unsigned(6 downto 0);
         table_data  : in std_logic_vector(31 downto 0);
-        output      : out std_logic
+        output      : out std_logic;
+        line_end    : out std_logic;                     -- the output, for fine_edge_meter
+        marker      : out std_logic                      -- its level a fast clock before the line's launch
     );
 end entity fine_edge_output;
 
@@ -128,10 +133,12 @@ architecture rtl of fine_edge_output is
     signal leads, holds : std_logic_vector(0 to g_groups - 1) := (others => '0');
     signal launch : std_logic_vector(0 to g_taps - 1) := (others => '0');
     signal carry  : std_logic_vector(0 to g_taps) := (others => '0');
+    signal marker_r : std_logic := '0';
+    signal end_of_line : std_logic;
     constant group_size : positive := g_taps / g_groups;
 
     attribute syn_keep : boolean;
-    attribute syn_keep of tick, tick_1, tick_2, start, rise_at, fall_at, leads, holds, launch : signal is true;
+    attribute syn_keep of tick, tick_1, tick_2, start, rise_at, fall_at, leads, holds, launch, marker_r : signal is true;
 
 begin
 
@@ -296,6 +303,7 @@ begin
             end if;
             leads <= (others => lead_shift(0));
             holds <= (others => hold_shift(0));
+            marker_r <= lead_shift(0) or hold_shift(0);  -- with leads, a clock before launch
             for k in 0 to g_taps - 1 loop
                 launch(k) <= (leads(k / group_size) and rise_at(k)) or (holds(k / group_size) and fall_at(k));
             end loop;
@@ -311,6 +319,9 @@ begin
 
     last : EFX_ADD
     generic map(I0_POLARITY => 1, I1_POLARITY => 1)
-    port map(I0 => '0', I1 => '0', CI => carry(g_taps), O => output, CO => open);
+    port map(I0 => '0', I1 => '0', CI => carry(g_taps), O => end_of_line, CO => open);
+    output   <= end_of_line;
+    line_end <= end_of_line;
+    marker   <= marker_r;
 
 end architecture rtl;

@@ -12,7 +12,7 @@ library ieee;
 -- whole by a request and its acknowledge and count from the next period but one.
 --
 -- register map, offsets from g_base_address (times in 1/2048 pwm clock, 3.90625 ps)
---   0  RW period in pwm clocks, 64 .. 8191 (626: 5.008 us)
+--   0  RW period in pwm clocks, 64 .. 8191 (626: 5.008 us); from 10 with the manual pattern
 --   1  RW phase, signed, > 0 the primary leads; limited to a quarter period less the dead time
 --         and 8 clocks
 --   2  RW dead time (100 ns: 25600)
@@ -31,6 +31,12 @@ library ieee;
 --   32 RW the table word to write next: output (0 .. 3) x 128 + 64 for the falls + word (0 .. 63)
 --   33 W  four taps into it, a byte each; the word moves on
 --   34 R  the sum of the taps written since register 32 was
+--   36 RW the lines' delays measured inside (fine_edge_meter): writing the number of samples starts
+--   37 RW bit 0: against register 39's reference in place of each line's marker
+--   38 R  bit 0 measuring
+--   39 RW the reference: the pwm clocks of the period it goes high at and low at (bits 28..16)
+--   40 .. 47 R samples between the marker's and the line's rise, output 1; the same for the fall;
+--         output 2's, ... Of the period, the part of all samples is the delay.
 entity fine_phase_shift_harness is
     generic(
         g_base_address : natural := 1400;
@@ -42,6 +48,7 @@ entity fine_phase_shift_harness is
         clock      : in std_logic;
         pwm_clock  : in std_logic;
         fast_clock : in std_logic;
+        sample_clock : in std_logic;                     -- the meter's, in no relation to pwm_clock
         bus_in     : in fpga_interconnect_record;
         bus_out    : out fpga_interconnect_record;
         outputs    : out std_logic_vector(1 to 4)
@@ -100,6 +107,16 @@ architecture rtl of fine_phase_shift_harness is
     signal edges : fine_edge_array(0 to 3);
     signal enable : std_logic := '0';
 
+    signal samples_r   : reg := (others => '0');
+    signal meter_r     : reg := (others => '0');
+    signal reference_r : reg := to_slv(5 * 65536);
+    signal meter_start_next : std_logic := '0';
+    signal meter_start, meter_done, meter_done_1, meter_done_2 : std_logic := '0';
+    signal line_ends, markers : std_logic_vector(0 to 3);
+    signal late_rises, late_falls : std_logic_vector(127 downto 0);
+    signal ref_count : unsigned(12 downto 0) := (others => '0');
+    signal reference : std_logic := '0';
+
 begin
 
     process(clock)
@@ -126,6 +143,25 @@ begin
             end loop;
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 32, to_slv(to_integer(table_word)));
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 34, std_logic_vector(table_sum));
+
+            connect_data_to_address(bus_in, bus_out, g_base_address + 36, samples_r);
+            connect_data_to_address(bus_in, bus_out, g_base_address + 37, meter_r);
+            connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 38,
+                (31 downto 1 => '0') & (meter_start xor meter_done_2));
+            connect_data_to_address(bus_in, bus_out, g_base_address + 39, reference_r);
+            for i in 0 to 3 loop
+                connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 40 + 2 * i, late_rises(32 * i + 31 downto 32 * i));
+                connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 41 + 2 * i, late_falls(32 * i + 31 downto 32 * i));
+            end loop;
+            meter_done_1 <= meter_done;
+            meter_done_2 <= meter_done_1;
+            meter_start_next <= '0';
+            if write_to_address_is_requested(bus_in, g_base_address + 36) and meter_start = meter_done_2 then
+                meter_start_next <= '1';                 -- after samples_r has the number
+            end if;
+            if meter_start_next = '1' then
+                meter_start <= not meter_start;
+            end if;
 
             table_write <= "0000";
             if write_to_address_is_requested(bus_in, g_base_address + 32) then
@@ -158,8 +194,10 @@ begin
                 settle <= settle - 1;
             elsif pending and request = ack_sync and not staged_now then
                 staged.period <= unsigned(period_r(12 downto 0));
-                if unsigned(period_r) < 64 then
+                if unsigned(period_r) < 64 and mode_r(1) = '0' then
                     staged.period <= to_unsigned(64, 13);
+                elsif unsigned(period_r) < 10 then
+                    staged.period <= to_unsigned(10, 13);
                 elsif unsigned(period_r) > 8191 then
                     staged.period <= to_unsigned(8191, 13);
                 end if;
@@ -213,6 +251,17 @@ begin
             if period_start = '1' then
                 toggle <= not toggle;
             end if;
+            -- the meter's reference, some clocks after the pattern it is set in
+            if period_start = '1' then
+                ref_count <= (others => '0');
+            else
+                ref_count <= ref_count + 1;
+            end if;
+            if ref_count = unsigned(reference_r(12 downto 0)) then
+                reference <= '1';
+            elsif ref_count = unsigned(reference_r(28 downto 16)) then
+                reference <= '0';
+            end if;
         end if;
     end process;
 
@@ -246,7 +295,24 @@ begin
             ,table_word  => write_word(6 downto 0)
             ,table_data  => table_data
             ,output      => outputs(i + 1)
+            ,line_end    => line_ends(i)
+            ,marker      => markers(i)
         );
     end generate;
+
+    u_meter : entity work.fine_edge_meter
+    generic map(g_lines => 4)
+    port map(
+        sample_clock   => sample_clock
+        ,line_ends     => line_ends
+        ,markers       => markers
+        ,reference     => reference
+        ,use_reference => meter_r(0)
+        ,samples       => unsigned(samples_r)
+        ,start         => meter_start
+        ,done          => meter_done
+        ,late_rises    => late_rises
+        ,late_falls    => late_falls
+    );
 
 end architecture rtl;

@@ -4,12 +4,8 @@ library ieee;
 
     use work.fpga_interconnect_pkg.all;
     use work.fpga_registers_pkg.all;
-    use work.scope_pkg.all;
     use work.image_role_pkg.all;
-    use work.dhb_modulator_pkg.all;
-    use work.fixed_format_pkg.all;
-    use work.scaler_channels_pkg.all;
-    use work.output_control_program_pkg.boost_max_readings;
+    use work.scope_pkg.all;
 
 -- The ti60_ac_psu control board's FPGA design, for Zephyr on the Sapphire SoC:
 --   sapphire_subsystem  the Efinix IP cores: the Sapphire SoC with the HyperRAM as its main
@@ -18,35 +14,13 @@ library ieee;
 --                       the oscilloscope's captures
 --   apb_bus_bridge      the SoC's APB slave 3 as a master of board_test's register bus:
 --                       register r at byte offset 4*r of the APB window
---   scope_subsystem     board_test's oscilloscope, registers at 600.., its deep capture
---                       streamed into a circular buffer in the HyperRAM
 --   remote_update       the FPGA's internal reconfiguration: golden image at flash 0, the
 --                       application image the software replaces at 1 MB, registers at 800..
---   ad_subsystem        the control board's two ADS7056 behind their 8 input muxes,
---                       registers at 700.. (sec, board_test's) and 720.. (pri), their
---                       results probes of the scope; and the power stage's three
---                       sigma-delta current modulators, registers at 740.., filtered
---                       results probes too
---   gate_power          the power stage's six gate driver supplies, PWMs the software turns
---                       on, registers at 760..
---   measurement_scaler  the ADC and sigma-delta readings to volts and amperes (fixed point)
---   dhb_test, dhb_voltage_controller, dhb_protection
---                       the DHB (the isolated DC/DC stage): its precharge and run,
---                       registers at 780..; the secondary DC link's voltage control (1100..);
---                       overcurrent and overvoltage trips
---   output_bridge_test  the output full bridge at 40 kHz: open loop steps, or closed loop on
---                       the control's references (1140..)
---   waveform_player     the output voltage's waveform: 512 points of (voltage, periods), the
---                       closed loop's reference in the output test's waveform mode (1200..)
---   output_control_processor
---                       the output filter's observer (1160..) and the output voltage's
---                       cascaded control (1180..) on a microprogram processor, which runs the
---                       input boost's voltage control too
---   input_boost_control the input bridge as a boost from a DC source (1260..)
 --   fine_phase_shift_harness  hrpwm branch: a phase shift modulator with edges placed by four
 --                       carry delay lines, on the right-hand header's scope probes (1400..),
 --                       the LCD's SCK and LED and the touch screen's CLK pins among them
--- The relays are held low.
+-- hrpwm branch: the power supply's own blocks are out (on main; here up to f3cb1e8), all gate
+-- drives, relays and gate driver supplies held low. Do not put a golden image of it on a board.
 -- The transmit stream fills in IPv4, TCP, UDP and ICMP checksums on its way to the MAC
 -- (ethernet/ethernet_subsystem.vhd, ethernet/tx_checksum_inserter.vhd).
 -- Gigabit only: the PHY is set to advertise 1000BASE-T alone, so there is no 10/100 receive
@@ -175,87 +149,22 @@ architecture rtl of tsemac_soc_top is
     signal scope_tvalid, scope_tready, scope_tlast : std_logic;
     signal scope_tdata   : std_logic_vector(63 downto 0);
     signal scope_tkeep   : std_logic_vector(7 downto 0);
-    signal scope_status  : std_logic_vector(15 downto 0);
 
     -- board_test's register bus, mastered by the SoC
     signal bus_to_slaves   : fpga_interconnect_record := init_fpga_interconnect;
     signal bus_from_slaves : fpga_interconnect_record := init_fpga_interconnect;
     signal bus_from_scope  : fpga_interconnect_record := init_fpga_interconnect;
-    signal bus_from_adc    : fpga_interconnect_record := init_fpga_interconnect;
+    constant none_1 : scope_sample := (others => '0');
+    constant none_2 : scope_sample_array(0 to 1) := (others => (others => '0'));
+    constant none_3 : scope_sample_array(0 to 2) := (others => (others => '0'));
+    constant none_4 : scope_sample_array(0 to 3) := (others => (others => '0'));
+    constant none_8 : scope_sample_array(0 to 7) := (others => (others => '0'));
     signal bus_from_update : fpga_interconnect_record := init_fpga_interconnect;
-    signal bus_from_gate_power : fpga_interconnect_record := init_fpga_interconnect;
-    signal gate_power_pwm  : std_logic_vector(1 to 6);
-    signal bus_from_dhb    : fpga_interconnect_record := init_fpga_interconnect;
-    signal dhb_probe       : scope_sample;
-    signal dhb_primary_gates   : dhb_leg_gates;
-    signal dhb_secondary_gates : dhb_leg_gates;
 
-    signal sec_latest, pri_latest       : scope_sample;
-    signal sec_positions, pri_positions : scope_sample_array(0 to 7);
-    signal measurements       : fixed_array(0 to 25);
-    signal measurements_ready : std_logic_vector(0 to 25);
-    signal scaled             : fixed_array(0 to scaler_channels - 1);
-    signal scaler_raw         : fixed_array(0 to scaler_channels - 1);
-    signal scaler_ready       : std_logic_vector(0 to scaler_channels - 1);
-    signal scaled_ready       : boolean;
-    signal scaled_channel     : natural range 0 to scaler_channels - 1;
-    signal bus_from_scaler    : fpga_interconnect_record := init_fpga_interconnect;
-    signal bus_from_dhb_control : fpga_interconnect_record := init_fpga_interconnect;
-    signal dhb_phase_command    : dhb_phase;
-    signal dhb_secondary_filtered : fixed_number;
-    signal bus_from_protection  : fpga_interconnect_record := init_fpga_interconnect;
-    signal dhb_trip             : boolean;
-    signal dhb_running          : boolean;
-    signal bus_from_output      : fpga_interconnect_record := init_fpga_interconnect;
-    signal output_leg1, output_leg2 : dhb_leg_gates;
-    signal output_probe         : scope_sample;
-    signal bus_from_output_control : fpga_interconnect_record := init_fpga_interconnect;
-    signal bus_from_waveform    : fpga_interconnect_record := init_fpga_interconnect;
-    signal output_active        : boolean;
-    signal input_leg1, input_leg2 : dhb_leg_gates;
-    signal input_probe          : scope_sample;
-    signal bus_from_boost       : fpga_interconnect_record := init_fpga_interconnect;
-    signal boost_leg1, boost_leg2 : dhb_leg_gates;
-    signal boost_probe          : scope_sample;
     -- the boost's voltage control on the output control's core
-    signal boost_request, boost_reset, boost_ready : boolean;
-    signal boost_v_sum, boost_v_ref, boost_ramp, boost_d_half : fixed_number;
-    signal boost_count          : natural range 0 to boost_max_readings;
-    signal boost_kp, boost_ki, boost_alpha : signed(31 downto 0);
-    signal boost_duty, boost_on_half, boost_target, boost_v : fixed_number;
-    signal boost_running        : boolean;
-    signal bus_from_lcd         : fpga_interconnect_record := init_fpga_interconnect;
-    signal bus_from_touch       : fpga_interconnect_record := init_fpga_interconnect;
     signal bus_from_version     : fpga_interconnect_record := init_fpga_interconnect;
-    constant panel_hold_clocks  : natural := 12500000;     -- 100 ms
-    signal panel_stop, panel_stopping, panel_stop_dhb : boolean := false;
-    constant with_panel         : boolean := false;    -- the LCD and its touch screen
-    signal touch_stop           : boolean;
-    signal bus_from_sequencer   : fpga_interconnect_record := init_fpga_interconnect;
     signal bus_from_hrpwm       : fpga_interconnect_record := init_fpga_interconnect;
     signal hrpwm_ref_toggle     : std_logic := '0';
-    signal lcd_sck, lcd_led, touch_clk : std_logic;   -- their pins are the HRPWM harness's
-    signal seq_gates_on, gates_all_on, seq_clear_trip, seq_dhb_start, seq_output_arm, seq_stop : boolean;
-    signal seq_boost_start, seq_dhb_hold, seq_output_stop, boost_at_reference : boolean;
-    signal panel_count          : natural range 0 to panel_hold_clocks := 0;
-    signal boost_inhibit        : boolean;
-    signal waveform_ref         : fixed_number;
-    signal waveform_finished, waveform_start, waveform_step : boolean;
-    signal output_running       : boolean;
-    signal output_reference     : fixed_number;
-    signal observer_probes      : scope_sample_array(0 to 3);
-    signal closed_loop, output_period_start, control_ready : boolean;
-    signal square_reference, control_u : fixed_number;
-    signal control_probes       : scope_sample_array(0 to 1);
-    signal adc_mux, adc_pri_mux         : std_logic_vector(2 downto 0);
-    signal sdm_results                  : scope_sample_array(0 to 2);
-    signal sdm_means                    : scope_sample_array(0 to 2);
-    signal sdm_sampled                  : scope_sample_array(0 to 2);
-    signal output_sample                : boolean;
-    signal sdm_raw_bits                 : scope_sample;
-    signal sdm_midpoint                 : scope_sample;
-    signal sdm_clock                    : std_logic;
-    signal sdm_data                     : std_logic_vector(0 to 2);
 
     signal memory_ready     : std_logic;
     signal hyperram_status   : std_logic_vector(31 downto 0);
@@ -380,12 +289,7 @@ begin
         ,bus_out   => bus_to_slaves
         ,bus_in    => bus_from_slaves
     );
-    bus_from_slaves <= bus_from_scope and bus_from_adc and bus_from_update and bus_from_gate_power
-                       and bus_from_dhb and bus_from_scaler and bus_from_dhb_control
-                       and bus_from_protection and bus_from_output and bus_from_output_control
-                       and bus_from_waveform and bus_from_boost
-                       and bus_from_lcd and bus_from_touch and bus_from_version
-                       and bus_from_sequencer and bus_from_hrpwm;
+    bus_from_slaves <= bus_from_scope and bus_from_update and bus_from_version and bus_from_hrpwm;
 ------------------------------------------------------------------------
     process(io_tseClk)
     begin
@@ -401,6 +305,7 @@ begin
         clock       => io_tseClk
         ,pwm_clock  => hrpwm_pwm_clk
         ,fast_clock => hrpwm_fast_clk
+        ,sample_clock => cfg_clk        -- the internal oscillator, 10 MHz
         ,bus_in     => bus_to_slaves
         ,bus_out    => bus_from_hrpwm
         ,outputs(1) => hrpwm_out1
@@ -425,10 +330,12 @@ begin
         ,cfg_ERROR  => cfg_ERROR
     );
 ------------------------------------------------------------------------
-    -- digital probe of the scope, all in io_tseClk
-    scope_status <= "000000000" & ethernet_dma_interrupts & ethernet_speed & memory_ready
-                    & rx_locked_sync(1);
-
+    -- hrpwm branch: only the SoC and the high-resolution PWM. The power supply's own blocks (
+    -- ADCs, scaling, controls, protections, sequencer, panel; on main, here up to f3cb1e8) are out:
+    -- their registers read 0, and every pin of the power stage stands still:
+    -- all gates off, the relays open, the gate driver supplies off, the ADCs not selected
+    -- the scope stays, without probes: with its stream tied off synthesis cut its DMA in the SoC
+    -- down and the board never came up (most likely the firmware's writes to it hang)
     u_scope : entity work.scope_subsystem
     port map(
         clock          => io_tseClk
@@ -439,246 +346,32 @@ begin
         ,tdata         => scope_tdata
         ,tkeep         => scope_tkeep
         ,tlast         => scope_tlast
-        ,status        => scope_status
-        ,sec_positions => sec_positions
-        ,pri_positions => pri_positions
-        ,sdm_results   => sdm_results
-        ,sdm_means     => sdm_means
-        ,sdm_sampled   => sdm_sampled
-        ,observer_probes => observer_probes
-        ,control_probes  => control_probes
-        ,sdm_midpoint    => sdm_midpoint
-        ,dhb_probe     => dhb_probe
-        ,output_probe  => output_probe
-        ,input_probe   => input_probe
+        ,status        => (others => '0')
+        ,sec_positions => none_8
+        ,pri_positions => none_8
+        ,sdm_results   => none_3
+        ,sdm_means     => none_3
+        ,sdm_sampled   => none_3
+        ,observer_probes => none_4
+        ,control_probes  => none_2
+        ,sdm_midpoint    => none_1
+        ,dhb_probe     => none_1
+        ,output_probe  => none_1
+        ,input_probe   => none_1
     );
-------------------------------------------------------------------------
-    u_adc : entity work.ad_subsystem
-    generic map(g_sec_address => secondary_adc_registers.base, g_pri_address => primary_adc_registers.base,
-                g_sdm_address => sdm_adc_registers.base)
-    port map(
-        clock      => io_tseClk
-        ,adc_clock => ram_clk      -- 200 MHz: 50 MHz SCLK, 2.5 MS/s
-        ,bus_in    => bus_to_slaves
-        ,bus_out   => bus_from_adc
-        ,sec_latest    => sec_latest
-        ,sec_positions => sec_positions
-        ,pri_latest    => pri_latest
-        ,pri_positions => pri_positions
-        ,sec_sclk  => adc_sclk
-        ,sec_cs_n  => adc_cs_n
-        ,sec_sdo   => adc_sdo
-        ,sec_mux   => adc_mux
-        ,pri_sclk  => adc_pri_sclk
-        ,pri_cs_n  => adc_pri_cs_n
-        ,pri_sdo   => adc_pri_sdo
-        ,pri_mux   => adc_pri_mux
-        ,sdm_results => sdm_results
-        ,sdm_means   => sdm_means
-        ,sdm_sample  => output_sample
-        ,sdm_marker  => output_leg1.high
-        ,sdm_raw_bits => sdm_raw_bits
-        ,sdm_period_start => output_period_start
-        ,sdm_midpoint     => sdm_midpoint
-        ,sdm_sampled => sdm_sampled
-        ,measurements       => measurements
-        ,measurements_ready => measurements_ready
-        ,sdm_clock => sdm_clock
-        ,sdm_data  => sdm_data
-    );
-    sdm_data <= (grid_inu_sdm_data, output_inu_sdm_data, dab_sdm_data);
-    grid_inu_sdm_clock   <= sdm_clock;
-    output_inu_sdm_clock <= sdm_clock;
-    dab_sdm_clock        <= sdm_clock;
-    (adc_mux2, adc_mux1, adc_mux0) <= adc_mux;
-    (adc_pri_mux2, adc_pri_mux1, adc_pri_mux0) <= adc_pri_mux;
-------------------------------------------------------------------------
-    -- every measurement scaled to fixed point (32 bit, 20 fractional bits) as it arrives, one
-    -- fused multiply-add each, slopes and offsets written by the software (registers 900..)
-    -- only the measurements the controls and protections use (scaler_channels_pkg)
-    scaler_inputs : for c in 0 to scaler_channels - 1 generate
-        scaler_raw(c)   <= measurements(measurement_of(c));
-        scaler_ready(c) <= measurements_ready(measurement_of(c));
-    end generate;
-
-    u_scaler : entity work.measurement_scaler
-    generic map(g_base_address => scaler_registers.base, g_channels => scaler_channels)
-    port map(
-        clock           => io_tseClk
-        ,bus_in         => bus_to_slaves
-        ,bus_out        => bus_from_scaler
-        ,raw            => scaler_raw
-        ,ready          => scaler_ready
-        ,scaled         => scaled
-        ,scaled_ready   => scaled_ready
-        ,scaled_channel => scaled_channel
-    );
-
-    -- the DHB's voltage control: the secondary DC link to the primary's, a PI on the scaled
-    -- voltages giving the phase shift (registers 1100..) for the bridge when it runs
-    u_dhb_control : entity work.dhb_voltage_controller
-    generic map(g_base_address => dhb_control_registers.base, g_primary_channel => scaled_vdc_in, g_secondary_channel => scaled_vdc_out)
-    port map(
-        clock           => io_tseClk
-        ,bus_in         => bus_to_slaves
-        ,bus_out        => bus_from_dhb_control
-        ,scaled         => scaled
-        ,scaled_ready   => scaled_ready
-        ,scaled_channel => scaled_channel
-        ,run            => dhb_running
-        ,phase          => dhb_phase_command
-        ,secondary_voltage => dhb_secondary_filtered
-    );
-
-    -- the DHB's trips: overcurrent and overvoltage (registers 1120..), latched until cleared
-    u_dhb_protection : entity work.dhb_protection
-    generic map(g_base_address => dhb_protection_registers.base, g_current_channel => scaled_i_dab, g_output_current_channel => scaled_iac_out,
-                g_primary_channel => scaled_vdc_in, g_secondary_channel => scaled_vdc_out)
-    port map(
-        clock           => io_tseClk
-        ,bus_in         => bus_to_slaves
-        ,bus_out        => bus_from_protection
-        ,scaled         => scaled
-        ,scaled_ready   => scaled_ready
-        ,scaled_channel => scaled_channel
-        ,trip           => dhb_trip
-        ,clear_in       => seq_clear_trip
-    );
-------------------------------------------------------------------------
-    -- the gate driver supplies, which also power the sigma-delta modulators' analog side:
-    -- PWMs the software turns on (gate_power.vhd, registers at 760..), off at power up
-    u_gate_power : entity work.gate_power
-    generic map(g_base_address => gate_power_registers.base)
-    port map(
-        clock    => io_tseClk
-        ,bus_in  => bus_to_slaves
-        ,bus_out => bus_from_gate_power
-        ,pwm     => gate_power_pwm
-        ,force_on => seq_gates_on
-        ,all_on   => gates_all_on
-    );
+    (dab_primary_hi, dab_primary_low, dab_secondary_hi, dab_secondary_low)             <= std_logic_vector'("0000");
+    (output_inu_leg1_hi, output_inu_leg1_low, output_inu_leg2_hi, output_inu_leg2_low) <= std_logic_vector'("0000");
+    (grid_inu_leg1_hi, grid_inu_leg1_low, grid_inu_leg2_hi, grid_inu_leg2_low)         <= std_logic_vector'("0000");
+    (primary_bypass_relay, secondary_bypass_relay) <= std_logic_vector'("00");
     (gate_power1_pwm, gate_power2_pwm, gate_power3_pwm,
-     gate_power4_pwm, gate_power5_pwm, gate_power6_pwm) <= gate_power_pwm;
-
-    -- the power stage is not controlled from this design: every gate drive low and the
-    -- bypass relays open
-    -- the DHB's test (dhb_test.vhd, registers at 780..): its precharge, the primary leg alone,
-    -- and with a run time the bridge running after it on the voltage controller's phase, both
-    -- legs, stopping itself
-    u_dhb_test : entity work.dhb_test
-    generic map(g_base_address => dhb_test_registers.base)
-    port map(
-        clock          => io_tseClk
-        ,bus_in        => bus_to_slaves
-        ,bus_out       => bus_from_dhb
-        ,probe         => dhb_probe
-        ,phase         => dhb_phase_command
-        ,trip          => dhb_trip
-        ,bridge_running => dhb_running
-        ,hold          => seq_dhb_hold or output_active   -- on while the supply is up, the output bridge runs
-        ,stop_in       => panel_stop_dhb
-        ,start_in      => seq_dhb_start
-        ,primary_voltage   => pri_positions(1)   -- vdc_in
-        ,secondary_voltage => sec_positions(0)   -- vdc_out, the same scaling
-        ,dhb_clock     => ram_clk      -- 200 MHz: 150 kHz, 100 ns dead time
-        ,primary_gates   => dhb_primary_gates
-        ,secondary_gates => dhb_secondary_gates
-    );
-    -- the output bridge's open loop step test (output_bridge_test.vhd, registers at 1140..):
-    -- complementary modulation at 40 kHz, only while the DHB runs, off on a trip
-    u_output_test : entity work.output_bridge_test
-    generic map(g_base_address => output_bridge_registers.base)
-    port map(
-        clock    => io_tseClk
-        ,bus_in  => bus_to_slaves
-        ,bus_out => bus_from_output
-        ,allowed => dhb_running
-        ,trip    => dhb_trip
-        ,dc_voltage => dhb_secondary_filtered
-        ,leg1    => output_leg1
-        ,leg2    => output_leg2
-        ,sample  => output_sample
-        ,running_out       => output_running
-        ,applied_reference => output_reference
-        ,closed_loop_out   => closed_loop
-        ,active_out        => output_active
-        ,voltage_reference => square_reference
-        ,period_start_out  => output_period_start
-        ,control_u         => control_u
-        ,control_ready     => control_ready
-        ,waveform_ref      => waveform_ref
-        ,waveform_finished => waveform_finished
-        ,waveform_start    => waveform_start
-        ,waveform_step     => waveform_step
-        ,probe   => output_probe
-        ,stop_in => panel_stop or seq_output_stop
-        ,arm_in  => seq_output_arm
-    );
-
-    -- the input bridge as a boost converter from a DC source (input_boost_control.vhd, registers
-    -- at 1260..): only leg 2's low side switching, the link's voltage held by a slow voltage PI
-    -- straight to the duty, run on the output control's microprogram core
-    u_input_boost : entity work.input_boost_control
-    generic map(g_base_address => input_boost_registers.base)
-    port map(
-        clock           => io_tseClk
-        ,bus_in         => bus_to_slaves
-        ,bus_out        => bus_from_boost
-        ,scaled         => scaled
-        ,scaled_ready   => scaled_ready
-        ,scaled_channel => scaled_channel
-        ,trip           => dhb_trip
-        ,inhibit        => boost_inhibit
-        ,running_out    => boost_running
-        ,start_in       => seq_boost_start
-        ,at_reference   => boost_at_reference
-        ,leg1           => boost_leg1
-        ,leg2           => boost_leg2
-        ,request        => boost_request
-        ,reset          => boost_reset
-        ,v_sum          => boost_v_sum
-        ,v_count        => boost_count
-        ,v_ref          => boost_v_ref
-        ,ramp           => boost_ramp
-        ,d_half         => boost_d_half
-        ,kp             => boost_kp
-        ,ki             => boost_ki
-        ,alpha          => boost_alpha
-        ,ready          => boost_ready
-        ,duty_in        => boost_duty
-        ,on_half        => boost_on_half
-        ,target_in      => boost_target
-        ,v_mean_in      => boost_v
-        ,probe          => boost_probe
-    );
-
-    -- the face panel's LCD (lcd_display.vhd, registers at 1300..): a screen of text, set up and
-    -- drawn at start, its text written and redrawn by the software (the IP address)
-    -- hrpwm branch: the panel is left out, its SCK, LED and touch CLK pins are the phase shift
-    -- modulator's and the FPGA is full with it; its registers read 0, there is no STOP button
-    no_panel : if not with_panel generate
-        (lcd_cs, touch_cs) <= std_logic_vector'("11");
-        (lcd_reset, lcd_dc, lcd_mosi, touch_din) <= std_logic_vector'("0000");
-        bus_from_lcd   <= init_fpga_interconnect;
-        bus_from_touch <= init_fpga_interconnect;
-        touch_stop     <= false;
-    end generate;
-    g_lcd : if with_panel generate
-        u_lcd : entity work.lcd_display
-        generic map(g_base_address => lcd_registers.base, g_buttons_address => lcd_button_registers.base)
-        port map(
-            clock      => io_tseClk
-            ,bus_in    => bus_to_slaves
-            ,bus_out   => bus_from_lcd
-            ,lcd_cs    => lcd_cs
-            ,lcd_reset => lcd_reset
-            ,lcd_dc    => lcd_dc
-            ,lcd_sck   => lcd_sck
-            ,lcd_mosi  => lcd_mosi
-            ,lcd_led   => lcd_led
-        );
-    end generate;
-
+     gate_power4_pwm, gate_power5_pwm, gate_power6_pwm) <= std_logic_vector'("000000");
+    (grid_inu_sdm_clock, output_inu_sdm_clock, dab_sdm_clock) <= std_logic_vector'("000");
+    (adc_cs_n, adc_pri_cs_n) <= std_logic_vector'("11");
+    (adc_sclk, adc_mux0, adc_mux1, adc_mux2)                 <= std_logic_vector'("0000");
+    (adc_pri_sclk, adc_pri_mux0, adc_pri_mux1, adc_pri_mux2) <= std_logic_vector'("0000");
+    (lcd_cs, touch_cs) <= std_logic_vector'("11");
+    (lcd_reset, lcd_dc, lcd_mosi, touch_din) <= std_logic_vector'("0000");
+------------------------------------------------------------------------
     -- the commit this image was built from (image_role_pkg, written by build.sh), register 1335:
     -- bits 27..0 its hash's first 7 hex digits, bit 31 the tree had changes
     -- and the HyperRAM controller's (hyperram_axi) calibration status at 1336, read timeouts
@@ -699,145 +392,6 @@ begin
         end if;
     end process;
 
-    -- the touch screen (touch_reader.vhd, registers at 1320..): polled every 5 ms
-    g_touch : if with_panel generate
-        u_touch : entity work.touch_reader
-        generic map(g_base_address => touch_registers.base)
-        port map(
-            clock    => io_tseClk
-            ,bus_in  => bus_to_slaves
-            ,bus_out => bus_from_touch
-            ,t_cs    => touch_cs
-            ,t_clk   => touch_clk
-            ,t_din   => touch_din
-            ,t_dout  => touch_dout
-            ,stop_out => touch_stop
-        );
-    end generate;
-
-    -- the supply's start and stop in order (supply_sequencer.vhd, registers at 1340..): the
-    -- gate driver supplies, the input boost to its reference, then the DHB (held running), idle;
-    -- the output on and off from there; its stop the panel's
-    u_sequencer : entity work.supply_sequencer
-    generic map(g_base_address => sequencer_registers.base)
-    port map(
-        clock           => io_tseClk
-        ,bus_in         => bus_to_slaves
-        ,bus_out        => bus_from_sequencer
-        ,trip           => dhb_trip
-        ,gates_all_on   => gates_all_on
-        ,boost_running  => boost_running
-        ,boost_at_reference => boost_at_reference
-        ,dhb_running    => dhb_running
-        ,output_running => output_running
-        ,output_active  => output_active
-        ,stop_in        => touch_stop
-        ,gates_on       => seq_gates_on
-        ,clear_trip     => seq_clear_trip
-        ,boost_start    => seq_boost_start
-        ,dhb_start      => seq_dhb_start
-        ,dhb_hold       => seq_dhb_hold
-        ,output_arm     => seq_output_arm
-        ,output_stop    => seq_output_stop
-        ,stop_out       => seq_stop
-    );
-    panel_stop <= touch_stop or seq_stop;
-
-    -- the face panel's stop button (touch_reader's stop_out, a clock's pulse), whatever the
-    -- software or the network do: the output bridge stopped as by its stop (a closed loop
-    -- brought down first), the DHB once the output has stopped (or after 50 ms at most), the
-    -- input boost held off for 100 ms
-    process(io_tseClk)
-    begin
-        if rising_edge(io_tseClk) then
-            if panel_stop then
-                panel_stopping <= true;
-                panel_count    <= 0;
-            elsif panel_stopping then
-                if panel_count < panel_hold_clocks then
-                    panel_count <= panel_count + 1;
-                else
-                    panel_stopping <= false;
-                end if;
-            end if;
-            panel_stop_dhb <= panel_stopping and (not output_active or panel_count >= panel_hold_clocks / 2);
-        end if;
-    end process;
-    boost_inhibit <= panel_stopping;
-    input_leg1  <= boost_leg1;
-    input_leg2  <= boost_leg2;
-    -- the scope's "input test": lane 4 the boost running, 5 its switch on
-    input_probe <= boost_probe;
-
-    -- the output voltage's arbitrary waveform (registers 1200..): a table of 512 points, the
-    -- closed loop's reference in the output test's waveform mode
-    u_waveform : entity work.waveform_player
-    generic map(g_base_address => waveform_registers.base, g_points => 512)
-    port map(
-        clock     => io_tseClk
-        ,bus_in   => bus_to_slaves
-        ,bus_out  => bus_from_waveform
-        ,start    => waveform_start
-        ,step     => waveform_step
-        ,running  => closed_loop
-        ,v_ref    => waveform_ref
-        ,finished => waveform_finished
-    );
-
-    -- the output filter's observer (registers 1160..) and the output voltage's control
-    -- (1180..) on a microprogram processor: an observer step at each sampled output current;
-    -- closed loop, a control step after the observer's that follows the period's start, its
-    -- bridge reference to the output test's modulator
-    u_output_control : entity work.output_control_processor
-    generic map(g_observer_address => observer_registers.base, g_control_address => output_control_registers.base,
-                g_current_channel => scaled_iac_out_sampled, g_voltage_channel => scaled_vfilt_out)
-    port map(
-        clock           => io_tseClk
-        ,bus_in         => bus_to_slaves
-        ,bus_out        => bus_from_output_control
-        ,scaled         => scaled
-        ,scaled_ready   => scaled_ready
-        ,scaled_channel => scaled_channel
-        ,run            => output_running
-        ,u              => output_reference
-        ,closed_loop    => closed_loop
-        ,v_ref          => square_reference
-        ,period_start   => output_period_start
-        ,u_ref          => control_u
-        ,ready          => control_ready
-        ,observer_probes => observer_probes
-        ,control_probes  => control_probes
-        ,boost_request   => boost_request
-        ,boost_reset     => boost_reset
-        ,boost_v_sum     => boost_v_sum
-        ,boost_count     => boost_count
-        ,boost_v_ref     => boost_v_ref
-        ,boost_ramp      => boost_ramp
-        ,boost_d_half    => boost_d_half
-        ,boost_kp        => boost_kp
-        ,boost_ki        => boost_ki
-        ,boost_alpha     => boost_alpha
-        ,boost_ready     => boost_ready
-        ,boost_duty      => boost_duty
-        ,boost_on_half   => boost_on_half
-        ,boost_target    => boost_target
-        ,boost_v         => boost_v
-    );
-    output_inu_leg1_hi     <= output_leg1.high;
-    output_inu_leg1_low    <= output_leg1.low;
-    output_inu_leg2_hi     <= output_leg2.high;
-    output_inu_leg2_low    <= output_leg2.low;
-
-    dab_primary_hi         <= dhb_primary_gates.high;
-    dab_primary_low        <= dhb_primary_gates.low;
-    dab_secondary_hi       <= dhb_secondary_gates.high;
-    dab_secondary_low      <= dhb_secondary_gates.low;
-    grid_inu_leg1_hi       <= input_leg1.high;
-    grid_inu_leg1_low      <= input_leg1.low;
-    grid_inu_leg2_hi       <= input_leg2.high;
-    grid_inu_leg2_low      <= input_leg2.low;
-    primary_bypass_relay   <= '0';
-    secondary_bypass_relay <= '0';
 ------------------------------------------------------------------------
     -- Receive PLL: the PHY's RX_CLK stops while the link is down. The PLL is restarted when
     -- it has been out of lock for 1 ms, and while software holds the PHY reset bit of the

@@ -40,6 +40,7 @@
         <efx:design_file name="gate_power.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/fine_edge_pkg.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/fine_edge_output.vhd" version="default" library="default" />
+        <efx:design_file name="../source/hrpwm/fine_edge_meter.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/fine_phase_shift_modulator.vhd" version="default" library="default" />
         <efx:design_file name="../source/hrpwm/fine_phase_shift_harness.vhd" version="default" library="default" />
         <efx:design_file name="../source/hVHDL_fixed_point/fixed_dsp/fixed_dsp.vhd" version="default" library="default" />

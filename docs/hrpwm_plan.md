@@ -660,8 +660,36 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
   no timing constraints (Efinity's suggestions are in outflow's .pt.sdc).
 - The image that runs with the trims (3dde9b1b) was built with placement seed 3, the project has 2.
 
-- **Next:** the loading failures; the better calibration (above) or the measurement inside; the
-  temperature test; then the PSU's modulators.
+## The lines measured inside the FPGA (2026-12-23)
+
+- **The design is cut down** to the SoC, the HRPWM and the scope block (`tsemac_soc_top.vhd`; the
+  power supply's blocks are on main, here up to f3cb1e8): 58.59% of the FPGA instead of 99, 49 % without
+  the scope block. All gates, relays and gate supplies are tied low. Without the scope block two
+  loads of an image ran and never came up on the network (golden after 120 s, fell_back false);
+  with it the board came up at once. Most likely its DMA, cut down by synthesis, hangs the
+  firmware; not proven (the same design without the meter or with another seed was not tried).
+- **`fine_edge_meter.vhd`**: the internal oscillator (10 MHz, in no relation to the PLLs) samples each
+  line's end and a marker a fast clock ahead of the line, while the outputs repeat a short
+  pattern; the part of the samples between the two is the line's delay. No scope, all four lines,
+  rises and falls at once. Registers 1436..1447, `scripts/measure_inside.py`.
+- **Noise 3 ps rms in 0.2 s** with a pattern of 12 clocks (periods of 11 and 19 clocks: 14 ps, too
+  near a simple ratio to 10 MHz). All taps of all lines, two sweeps: 47 s; the scope took 17
+  minutes for about 10 ps.
+- **It is right:** whole fast clocks read to 0.13 % or better; the taps' unevenness from patterns of 10,
+  12 and 13 clocks agrees (correlation 0.93..0.98, 4..6 ps between two), and with the scope's as
+  well as the scope's noise lets it (0.68..0.86).
+- **Tables from it, checked with the scope** (phase in 98 ps steps, two runs each, less the noise):
+  the secondary's edges 17.7..22.2 ps rms with even tables, 12.4..18.7 with the calibrated ones
+  (`results/2026-12-23_inside_phase.png`); steps 61..152 ps instead of 37..165. The nearest tap
+  leaves 8..11 ps by itself.
+- **What is left: the fast clock's six edges in a pwm clock are not even.** Edges from the fifth
+  (slot 4) come 8..24 ps late on the scope. The meter shows the same slot late, but by 23..39 ps: some of
+  that is its own (all outputs and its reference switch together), so correct the slots
+  from the scope, or find the cause.
+- The pins' fixed offsets are within about 20 ps of the build before: trims survive a rebuild that
+  keeps the lines.
+- **Next:** a correction for each of the six slots; the loading failures; the meter against
+  temperature; then the PSU's modulators.
 
 ## Risks
 

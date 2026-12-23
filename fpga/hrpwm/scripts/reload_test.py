@@ -77,6 +77,9 @@ def upload_test(rounds, files):
                 if s and (s["role"] == "golden" or (s["image"]["crc32"] == crc and s["image"]["confirmed"])):
                     break
             count += 1
+            if not s or not s["fell_back"] and s["role"] != "application":
+                sys.exit(f"{count}: {crc} from {before}: loaded but NEVER CAME UP on the network, {time.time() - t:.1f} s: {s}; "
+                         "its timer brings the golden image back 120 s after the load")
             if not s or s["role"] != "application":
                 sys.exit(f"{count}: {crc} from {before}: REJECTED, {time.time() - t:.1f} s after the upload: {s}")
             print(f"{count}: {crc} from {before}: loaded and confirmed ({up:.1f} s upload, {time.time() - t:.1f} s)", flush=True)

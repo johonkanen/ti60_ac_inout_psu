@@ -296,7 +296,9 @@ with open(os.path.join(here, "hrpwm.sdc"), "w") as f:
             "create_clock -period 1.333 -name hrpwm_fast_clk [get_ports {hrpwm_fast_clk}]\n"
             "# 6 x the fast clock's period in whole ps, the analysis's step, or it finds edges 1 ps apart\n"
             "create_clock -period 7.998 -name hrpwm_pwm_clk [get_ports {hrpwm_pwm_clk}]\n"
-            "set_clock_groups -asynchronous -group {hrpwm_fast_clk hrpwm_pwm_clk} -group {io_tseClk}\n")
+            "# the internal oscillator, the delay meter's samples: in no relation to any other clock\n"
+            "create_clock -period 100.000 -name cfg_clk [get_ports {cfg_clk}]\n"
+            "set_clock_groups -asynchronous -group {hrpwm_fast_clk hrpwm_pwm_clk} -group {io_tseClk} -group {cfg_clk}\n")
 
 # a board fix: output_inu leg 2's high side is on a flywire to GPIOR_21 (a 3.3 V bank) instead of
 # the schematic's GPIOL_P_09, which is left unassigned (only its weak pull-up, never driven: its

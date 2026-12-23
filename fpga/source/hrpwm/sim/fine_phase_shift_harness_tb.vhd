@@ -23,6 +23,7 @@ architecture vunit_simulation of fine_phase_shift_harness_tb is
     constant period : natural := 160;                    -- pwm clocks
     signal clock, fast_clock : std_logic := '0';
     signal pwm_clock : std_logic := '1';
+    signal sample_clock : std_logic := '0';
     signal bus_in, bus_out : fpga_interconnect_record := init_fpga_interconnect;
     signal bus_read_data : std_logic_vector(31 downto 0);
     signal bus_read_done : boolean := false;
@@ -45,10 +46,11 @@ begin
     clock      <= not clock after 4 ns;
     fast_clock <= not fast_clock after t_fast / 2;
     pwm_clock  <= not pwm_clock after t_pwm / 2;
+    sample_clock <= not sample_clock after 6577 ps;       -- walks over the pattern in small steps
 
     dut : entity work.fine_phase_shift_harness
     generic map(g_base_address => base, g_taps_per_clock_256 => 17075)
-    port map(clock, pwm_clock, fast_clock, bus_in, bus_out, outputs);
+    port map(clock, pwm_clock, fast_clock, sample_clock, bus_in, bus_out, outputs);
 
     answers : process(clock)
     begin
@@ -136,6 +138,24 @@ begin
         variable value, before : natural;
         variable phase, dead, kept, limit : integer;
         variable late : time;
+        type naturals is array (0 to 7) of natural;
+        variable first, second : naturals;
+        constant samples : positive := 6000;
+        -- a measurement; the results in ps of a 10 clock period
+        procedure measure(result : out naturals) is
+            variable busy, n : natural;
+        begin
+            bus_write(base + 36, samples);
+            busy := 1;
+            while busy = 1 loop
+                wait for 1 us;
+                bus_read(base + 38, busy);
+            end loop;
+            for i in 0 to 7 loop
+                bus_read(base + 40 + i, n);
+                result(i) := (n * (10 * t_pwm / 1 ps / 100)) / (samples / 100);
+            end loop;
+        end procedure;
     begin
         test_runner_setup(runner, runner_cfg);
         bus_write(base + 0, period);
@@ -246,6 +266,42 @@ begin
                 near((rose(1) - fell(2) + 2 * period * t_pwm) mod (period * t_pwm), span(dead - 633), tolerance, "dead time after output 2");
                 near((rose(3) - rose(1) + period * t_pwm) mod (period * t_pwm), span(844), tolerance, "phase");
 
+            elsif run("the_meter_measures_the_lines") then
+                bus_write(base + 0, 10);
+                for i in 0 to 3 loop
+                    bus_write(base + 16 + 2 * i, 0);
+                    bus_write(base + 17 + 2 * i, 5 * 2048);
+                end loop;
+                bus_write(base + 3, 16#f3#);              -- the pattern, all outputs by the manual tap
+                settle;
+                near(cycle(1), 10 * t_pwm, 1 ps, "the short period");
+                measure(first);
+                bus_write(base + 4, 90);
+                settle;
+                measure(second);
+                for i in 0 to 7 loop
+                    check(first(i) > 1000 and first(i) < 2000, "tap 0: " & integer'image(first(i)));
+                    check(abs(second(i) - first(i) - 90 * 20) <= 60, "90 taps: " & integer'image(second(i) - first(i)));
+                end loop;
+                -- against the reference: a rise three fast clocks later in its clock
+                bus_write(base + 4, 0);
+                bus_write(base + 37, 1);
+                -- high from before the rises to before the falls: the line's edges are some clocks late
+                bus_write(base + 39, 7 + 2 * 65536);
+                settle;
+                measure(first);
+                for i in 0 to 3 loop
+                    bus_write(base + 16 + 2 * i, 1024 + 8);
+                end loop;
+                settle;
+                measure(second);
+                for i in 0 to 3 loop
+                    check(abs(second(2 * i) - first(2 * i) - 3 * 1334) <= 60, "three fast clocks: "
+                          & integer'image(first(2 * i)) & " " & integer'image(second(2 * i)));
+                    check(abs(second(2 * i + 1) - first(2 * i + 1)) <= 60, "the fall stays: "
+                          & integer'image(first(2 * i + 1)) & " " & integer'image(second(2 * i + 1)));
+                end loop;
+
             elsif run("tables_and_registers") then
                 -- output 2's falls all to tap 50, the rest as they were
                 bus_write(base + 32, 128 + 64);
@@ -274,6 +330,6 @@ begin
         test_runner_cleanup(runner);
     end process;
 
-    test_runner_watchdog(runner, 3 ms);
+    test_runner_watchdog(runner, 5 ms);
 
 end architecture vunit_simulation;
