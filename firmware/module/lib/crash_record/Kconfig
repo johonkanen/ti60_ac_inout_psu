@@ -1,0 +1,23 @@
+config CRASH_RECORD
+	bool "Record the first fault and always restart from it"
+	depends on SOC_EFINIX_SAPPHIRE && REBOOT && !SMP && !USERSPACE && !RISCV_VECTORED_MODE
+	help
+	  crash_record.h: a trap entry in front of Zephyr's that saves the first
+	  fault in RAM a restart keeps, without the stack, and restarts the
+	  firmware when the report of it faults too, where Zephyr's handler
+	  would fault for ever.
+
+if CRASH_RECORD
+
+config CRASH_RECORD_RESTART_ADDRESS
+	hex "The SoC's reset address, its bootloader in on-chip RAM"
+	default 0xf9000000
+
+config CRASH_RECORD_TEST
+	bool "Shell command that crashes the firmware on purpose"
+	depends on SHELL
+	help
+	  "crash test ...". For trying the restart on a board with its power
+	  stage off, not for use: the shell is open to the network.
+
+endif

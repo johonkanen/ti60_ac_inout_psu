@@ -32,6 +32,9 @@
 #ifdef CONFIG_FW_UPDATE_FPGA
 #include <fpga_update.h>
 #endif
+#ifdef CONFIG_CRASH_RECORD
+#include <crash_record.h>
+#endif
 
 LOG_MODULE_REGISTER(fw_update, LOG_LEVEL_INF);
 
@@ -439,7 +442,7 @@ static void reboot(struct k_work *work)
 
 static K_WORK_DELAYABLE_DEFINE(reboot_work, reboot);
 
-static char reply[640];
+static char reply[1024];
 
 static int status_reply(void)
 {
@@ -459,6 +462,10 @@ static int status_reply(void)
 #ifdef CONFIG_FW_UPDATE_FPGA
 	len += snprintf(reply + len, sizeof(reply) - len, ",\"fpga\":");
 	len += fpga_update_status(reply + len, sizeof(reply) - len);
+#endif
+#ifdef CONFIG_CRASH_RECORD
+	len += snprintf(reply + len, sizeof(reply) - len, ",\"crash\":");
+	len += crash_record_json(reply + len, sizeof(reply) - len);
 #endif
 	len += snprintf(reply + len, sizeof(reply) - len, "}\n");
 	return MIN(len, sizeof(reply) - 1);

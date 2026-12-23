@@ -13,6 +13,7 @@
 #include <zephyr/net/net_pkt.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/logging/log_ctrl.h>
+#include <crash_record.h>
 #include <fw_update.h>
 #include <fpga_update.h>
 #include <http_files.h>
@@ -217,7 +218,8 @@ static K_WORK_DELAYABLE_DEFINE(net_watchdog_work, net_watchdog);
 /*
  * A crash (its report on the console already) starts the firmware again rather than halting
  * it, which left the board unreachable until a power cycle; counted with the network's
- * restarts on the face panel.
+ * restarts on the face panel. When the report itself faults, crash_record.h restarts it and
+ * main() counts.
  */
 void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 {
@@ -234,9 +236,28 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 	CODE_UNREACHABLE;
 }
 
+static void count_crash_without_report(void)
+{
+#ifdef CONFIG_CRASH_RECORD
+	const struct crash_record *crash = crash_record_get();
+
+	if (crash == NULL || crash->starts != 1 ||
+	    (!crash->bad_sp && crash->nested_mcause == 0xffffffffu)) {
+		return;
+	}
+	if (net_resets_magic != NET_RESETS_MAGIC) {
+		net_resets_magic = NET_RESETS_MAGIC;
+		net_resets = 0;
+	}
+	net_resets++;
+#endif
+}
+
 int main(void)
 {
 	struct fs_dirent entry;
+
+	count_crash_without_report();
 
 	printk("scope on %s, open http://<address>/ in a browser\n", CONFIG_BOARD_TARGET);
 	capture_init(); /* source names for the clients, before they can connect */

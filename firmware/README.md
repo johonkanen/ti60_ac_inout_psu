@@ -65,6 +65,12 @@ copy is only rehearsed, in the standby firmware slot. Leave it off until a board
 starting without an image at address 0, with JTAG at hand. `flash.sh` writes
 `images/flash.hex`, once, with the power supply off.
 
+After a crash the firmware restarts by itself, also when the crash report crashes
+(`module/include/crash_record.h`). The first fault stays readable until a power cycle: `crash`
+on the shell, or `crash` in `GET /update` (cause, address, registers, the code the RAM held
+there). A panic or failed assertion is only on the console. `CONFIG_CRASH_RECORD_TEST=y` adds
+`crash test ...`, to try it on a board with its power stage off.
+
 During any FPGA reconfiguration, at power-up included, the FPGA's pins are released with
 weak pull-ups for up to about a minute; the board's hardware keeps the power stage safe then,
 so FPGA updates over the network are safe with it running. JTAG is not: use it only with the
