@@ -19,7 +19,7 @@ fi
 ../../loader/build.sh
 
 unset NO_PROXY
-source ${EFINITY_SETUP:-$HOME/efinity/2026.1/bin/setup.sh}
+source ${EFINITY_SETUP:-$HOME/efinity/2026.2/bin/setup.sh}
 export EFINITY_USER_DIR=${EFINITY_USER_DIR:-$HOME/.efinity}
 
 rm -rf flash && mkdir flash

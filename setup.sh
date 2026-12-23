@@ -50,8 +50,8 @@ check() {
 }
 check "Zephyr SDK 1.0.1 ($sdk)" "[ -x '$sdk/gnu/riscv64-zephyr-elf/bin/riscv64-zephyr-elf-gcc' ]" \
       "https://github.com/zephyrproject-rtos/sdk-ng/releases, or set ZEPHYR_SDK_INSTALL_DIR"
-check "Efinity 2026.1 (\${EFINITY_SETUP:-~/efinity/2026.1/bin/setup.sh})" \
-      "[ -f '${EFINITY_SETUP:-$HOME/efinity/2026.1/bin/setup.sh}' ]" "from Efinix, for the FPGA builds and programming"
+check "Efinity 2026.2 (\${EFINITY_SETUP:-~/efinity/2026.2/bin/setup.sh})" \
+      "[ -f '${EFINITY_SETUP:-$HOME/efinity/2026.2/bin/setup.sh}' ]" "from Efinix, for the FPGA builds and programming"
 check "Java 17 for Efinix's IP generator (\${JAVA_HOME:-~/.local/opt/temurin17-jre})" \
       "[ -x '${JAVA_HOME:-$HOME/.local/opt/temurin17-jre}/bin/java' ] || command -v java" \
       "a JRE 17, e.g. Temurin, in JAVA_HOME"

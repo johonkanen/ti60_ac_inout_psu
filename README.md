@@ -27,7 +27,7 @@ needed only once, to put the golden FPGA image in the flash.
 Tools that are not in the repository, at these paths or given by the variables:
 
 - Zephyr SDK 1.0.1 in `~/zephyr-sdk-1.0.1` (`ZEPHYR_SDK_INSTALL_DIR`)
-- Efinity 2026.1 in `~/efinity/2026.1` (`EFINITY_SETUP`, its `bin/setup.sh`), for the FPGA
+- Efinity 2026.2 in `~/efinity/2026.2` (`EFINITY_SETUP`, its `bin/setup.sh`), for the FPGA
   builds, OpenOCD and programming
 - a Java 17 runtime in `~/.local/opt/temurin17-jre` (`JAVA_HOME`), for Efinix's IP generator
 - Python 3.12 or newer, or [uv](https://docs.astral.sh/uv/) to fetch one
