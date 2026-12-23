@@ -31,6 +31,8 @@ is kept too: jitter widens it (in quadrature with the edge's own shape).
                                             or its duty (--what duty: one edge a step each code)
     measure.py sweep --what tap [--codes=0:96]
                                             b's pin through the carry delay line, tap by tap
+    measure.py sweep --what pwm --codes=-32:33 [--step 20] [--per-clock 58.8]
+                                            b as a PWM through the delay line, its duty stepped
     measure.py waves [--shift N]            the folded waveforms around the reference's edges and
                                             a's, a's center moved by N fine steps
     measure.py steps [--codes 0:5]          a's rising edge folded at several codes, overlaid
@@ -52,7 +54,7 @@ BOARD = "192.168.20.11"
 BASE = 1400
 REG = {"period": 0, "ref_rise": 1, "ref_fall": 2, "a_center": 3, "a_duty": 4, "b_rise": 5, "b_fall": 6,
        "trigger": 7, "build": 8, "periods": 9, "fast_khz": 10, "scheme": 11, "applied": 12,
-       "tap": 13, "line_on": 14, "taps": 15}
+       "tap": 13, "line_on": 14, "taps": 15, "b_center": 16, "b_duty": 17, "per_clock": 18, "b_mode": 19}
 SETTINGS = ("period", "ref_rise", "ref_fall", "a_center", "a_duty", "b_rise", "b_fall", "trigger")
 CHANNELS = {1: "trigger", 2: "ref", 3: "a", 4: "b"}
 
@@ -526,6 +528,8 @@ def cmd_sweep(args):
     h = Harness(args.board)
     if args.what == "tap":
         return sweep_taps(args, h)
+    if args.what == "pwm":
+        return sweep_pwm(args, h)
     d = out_dir(args, f"sweep_{args.what}")
     start, stop = (int(x) for x in args.codes.split(":"))
     codes = np.arange(start, stop)
@@ -641,6 +645,46 @@ def sweep_taps(args, h):
     print("saved", d)
 
 
+def sweep_pwm(args, h):
+    """b as a PWM (scheme C: whole fast clocks and the delay line's taps): its duty in steps of
+    --step 1/256 fast clocks, --codes steps from a tenth of the period, about a fixed center. The
+    points are measured in a shuffled order, so that a drift does not look like a slope. Saves
+    sweep.json with what="pwm" (plot_pwm.py draws it)."""
+    start, stop = (int(x) for x in args.codes.split(":"))
+    codes = np.arange(start, stop)
+    unit = h.step_ns * 2 / 256                         # ns in 1/256 fast clock
+    center, duty0 = 192 * h.period + args.center, 256 * h.period // 10
+    d = out_dir(args, "sweep_pwm")
+    h.write(h.defaults)
+    if args.per_clock:
+        h.set_register("per_clock", round(args.per_clock * 256))
+    h.set_register("line_on", 1)
+    h.set_register("b_center", center)
+    h.set_register("b_mode", 1)
+    per_clock = reg_read("per_clock", board=args.board)[0] / 256
+    ref = h.defaults["ref_rise"] * h.step_ns
+    scope = Scope(samples=args.samples)
+    points = {}
+    try:
+        for c in np.random.default_rng(1).permutation(codes):
+            duty = duty0 + int(c) * args.step
+            h.set_register("b_duty", duty)
+            rise, fall = center - duty // 2, center - duty // 2 + duty
+            expect = h.expect(h.defaults)
+            expect["b"] = tuple((x * unit - ref) * 1e-9 for x in (rise, fall))
+            raw, period, _ = measure(scope, args.captures, expect)
+            summ = {k: summary(v) for k, v in raw.items()}
+            points[int(c)] = {"code": int(c), "duty": duty, "rise_set_ns": rise * unit, "fall_set_ns": fall * unit,
+                              "period_ns": period * 1e9, **{k: summ[k] for k in ("b_rise", "b_fall")}}
+    finally:
+        h.set_register("b_mode", 0)
+        scope.close()
+    result = {"build": h.build, "what": "pwm", "unit_ns": unit, "step": args.step, "taps_per_clock": per_clock,
+              "center": center, "codes": codes.tolist(), "points": [points[int(c)] for c in codes]}
+    save(d, "sweep", result, {})
+    print("saved", d)
+
+
 def plot_waves(d, h, scope, period, tb, waves, e, title_extra):
     for edge, idx in (("rising", 0), ("falling", 1)):
         plt, fig, ax = styled(f"Folded waveforms at the {edge} edges, each channel around its own edge",
@@ -723,9 +767,12 @@ def main():
     ap.add_argument("--board", default=BOARD)
     ap.add_argument("--captures", type=int, default=8, help="captures per point")
     ap.add_argument("--samples", type=int, default=2 ** 21, help="samples per capture")
-    ap.add_argument("--what", choices=("center", "duty", "tap"), default="center",
+    ap.add_argument("--what", choices=("center", "duty", "tap", "pwm"), default="center",
                     help="sweep: what moves (tap: b's pin through the carry delay line, --codes default all taps)")
     ap.add_argument("--codes", default="-8:9", help="sweep, steps: codes start:stop (fine steps)")
+    ap.add_argument("--step", type=int, default=20, help="sweep pwm: duty step, 1/256 fast clock (20: 98 ps)")
+    ap.add_argument("--center", type=int, default=0, help="sweep pwm: center's offset, 1/256 fast clock")
+    ap.add_argument("--per-clock", type=float, help="sweep pwm: the line's taps in a fast clock (its calibration)")
     ap.add_argument("--shift", type=int, default=0, help="waves: a's center in fine steps from the default")
     ap.add_argument("--out")
     args = ap.parse_args()

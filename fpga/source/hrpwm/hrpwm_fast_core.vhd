@@ -25,7 +25,9 @@ entity hrpwm_fast_core is
         trigger  : out std_logic;
         ref_hi, ref_lo : out std_logic;
         a_hi, a_lo     : out std_logic;
-        b_hi, b_lo     : out std_logic
+        b_hi, b_lo     : out std_logic;
+        -- the carry delay line's levels, whole clocks (hrpwm_pkg's line_levels)
+        lead, hold     : out std_logic
     );
 end entity hrpwm_fast_core;
 
@@ -46,7 +48,7 @@ architecture rtl of hrpwm_fast_core is
     signal wrap_groups : std_logic_vector(groups - 1 downto 0) := (others => '0');
     signal wrap        : std_logic := '0';
 
-    signal trigger_lo : std_logic;
+    signal trigger_lo, lead_lo, hold_lo : std_logic;
 
     function pair_equal(a, b : unsigned; i : natural) return std_logic is
         variable x, y : unsigned(1 downto 0) := "00";
@@ -125,5 +127,13 @@ begin
     u_b : entity work.fast_edge_channel
     generic map(g_default.b, g_default.period_less_4)
     port map(clock, count, staging.b, staging.period_less_4, take, b_hi, b_lo);
+
+    u_lead : entity work.fast_edge_channel
+    generic map(g_default.lead, g_default.period_less_4)
+    port map(clock, count, staging.lead, staging.period_less_4, take, lead, lead_lo);
+
+    u_hold : entity work.fast_edge_channel
+    generic map(g_default.hold, g_default.period_less_4)
+    port map(clock, count, staging.hold, staging.period_less_4, take, hold, hold_lo);
 
 end architecture rtl;

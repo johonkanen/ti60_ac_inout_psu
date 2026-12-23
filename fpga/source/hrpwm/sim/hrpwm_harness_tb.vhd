@@ -7,11 +7,13 @@ context vunit_lib.vunit_context;
 
     use work.fpga_interconnect_pkg.all;
 
--- hrpwm_harness, scheme A (fast domain at 500 MHz here, the bus at 125 MHz): each channel's
+-- hrpwm_harness (fast domain at 800 MHz, the bus at 125 MHz): each channel's
 -- output, rebuilt half clock by half clock from its DDIO HI and LO bits and timed from the
 -- trigger's rise, is high exactly from its rise to its fall for every pair of fine steps of a
 -- short period; channel a, symmetric, for every center and duty; settings written together
--- cross together; the defaults; the read-only registers.
+-- cross together; the defaults; the read-only registers. b's PWM through the carry delay line
+-- (the simulation's 20 ps a carry): its edges where center and duty put them, to half a tap,
+-- one pulse a period while the settings change, its limits, and the manual tap mode.
 entity hrpwm_harness_tb is
   generic (runner_cfg : string);
 end;
@@ -34,6 +36,8 @@ architecture vunit_simulation of hrpwm_harness_tb is
 
     signal bus_read_data : std_logic_vector(31 downto 0);
     signal bus_read_done : boolean := false;
+    signal line_rise, line_fall : time := 0 ns;
+    signal line_edges : natural := 0;
 
     -- the high halves of [r, f) in a period, wrapping when r > f
     function expected(h, r, f : natural) return std_logic is
@@ -49,12 +53,28 @@ architecture vunit_simulation of hrpwm_harness_tb is
 begin
 
     clock      <= not clock after 4 ns;        -- 125 MHz
-    fast_clock <= not fast_clock after 1 ns;   -- 500 MHz
+    fast_clock <= not fast_clock after 625 ps; -- 800 MHz
 
     dut : entity work.hrpwm_harness
     generic map(g_base_address => base, g_outdelay_a => 3, g_outdelay_b => 15, g_fast_khz => 500_000,
                 g_default_period => default_period)
     port map(clock, fast_clock, bus_in, bus_out, trigger, ref_hi, ref_lo, a_hi, a_lo, b_hi, b_lo, b_delayed);
+
+    -- b's pin: its last edges, timed from the last trigger, and its edges in the last period
+    line_watch : process(b_delayed, trigger)
+        variable started : time := 0 ns;
+        variable n : natural := 0;
+    begin
+        if trigger'event and trigger = '1' then
+            started := now;
+            line_edges <= n;
+            n := 0;
+        end if;
+        if b_delayed'event then
+            n := n + 1;
+            if b_delayed = '1' then line_rise <= now - started; else line_fall <= now - started; end if;
+        end if;
+    end process;
 
     answers : process(clock)
     begin
@@ -152,6 +172,28 @@ begin
 
         variable value, r, f, before : natural;
         variable old_a, old_b, new_a, new_b : boolean;
+
+        -- from the trigger to b's pin at tap 0: two clocks and the launching cell's carry
+        constant line_latency : time := 2.52 ns;
+        procedure check_pulse(rise_256, fall_256 : natural; name : string) is
+            variable rise_error, fall_error : time;
+        begin
+            rise_error := line_rise - line_latency - rise_256 * 1250 ps / 256;
+            fall_error := line_fall - line_latency - fall_256 * 1250 ps / 256;
+            check(abs(rise_error) <= 11 ps, name & ": rise off by " & time'image(rise_error));
+            check(abs(fall_error) <= 11 ps, name & ": fall off by " & time'image(fall_error));
+            check_equal(line_edges, 2, name & ": edges in the period");
+        end procedure;
+        -- the PWM on a 400 clock period, 62.5 taps in a clock
+        procedure start_pwm(center, duty : natural) is
+        begin
+            bus_write(base + 0, 400);
+            bus_write(base + 16, center);
+            bus_write(base + 17, duty);
+            bus_write(base + 18, 16000);
+            bus_write(base + 19, 1);
+        end procedure;
+        variable center, duty : natural;
     begin
         test_runner_setup(runner, runner_cfg);
         while test_suite loop
@@ -201,7 +243,7 @@ begin
                     end loop;
                     bus_write(base + 3, 16); bus_write(base + 4, 8);    -- a 12..20
                     bus_write(base + 5, 2);  bus_write(base + 6, 4);    -- b 2..4
-                    for p in 0 to 4 loop
+                    for p in 0 to 14 loop    -- 20 ns each: the crossing takes about 120 ns
                         wait_periods(1);
                         old_a := matches(a_wave, 16, 6, 10);   new_a := matches(a_wave, 16, 12, 20);
                         old_b := matches(b_wave, 16, 20, 24);  new_b := matches(b_wave, 16, 2, 4);
@@ -222,6 +264,59 @@ begin
                 check_wave("a", a_wave, 20, 10, 20);
                 check_wave("b", b_wave, 20, 28, 32);
 
+            elsif run("b_pwm_puts_each_edge_at_its_fraction") then
+                start_pwm(200 * 256, 100 * 256);
+                for i in 0 to 260 loop
+                    center := 200 * 256 + (i * 37) mod 256;
+                    duty   := 100 * 256 + i;
+                    bus_write(base + 16, center);
+                    bus_write(base + 17, duty);
+                    settle;
+                    check_pulse(center - duty / 2, center - duty / 2 + duty, "center " & integer'image(center) &
+                                " duty " & integer'image(duty));
+                end loop;
+
+            elsif run("b_pwm_one_pulse_a_period_while_the_duty_changes") then
+                start_pwm(200 * 256, 100 * 256);
+                settle;
+                for i in 0 to 199 loop
+                    -- not in step with the period: every point of it gets a write
+                    bus_write(base + 17, 20 * 256 + (i * 7919) mod (200 * 256));
+                    bus_write(base + 16, 200 * 256 + (i * 101) mod 256);
+                    wait for 311 ns;
+                    check_equal(line_edges, 2, "edges in a period, change " & integer'image(i));
+                end loop;
+
+            elsif run("b_pwm_limits") then
+                -- longer than the period allows: clocks 64 .. 392
+                start_pwm(200 * 256, 500 * 256);
+                settle;
+                check_pulse(64 * 256, 392 * 256, "longest");
+                -- the shortest: the rise late in clock 197 (a long tap), the fall early in clock 203
+                bus_write(base + 16, 197 * 256 + 250 + 644);
+                bus_write(base + 17, 1288);
+                settle;
+                check_pulse(197 * 256 + 250, 203 * 256 + 2, "shortest");
+                -- as wide, 3/256 clock earlier: the fall is in clock 202, five after the rise's
+                bus_write(base + 16, 197 * 256 + 247 + 644);
+                settle;
+                check_equal(line_edges, 0, "too short a pulse is left out");
+                bus_write(base + 17, 100 * 256);
+                bus_write(base + 14, 0);
+                settle;
+                check_equal(line_edges, 0, "line off");
+
+            elsif run("b_manual_tap_delays_both_edges") then
+                bus_write(base + 0, 400);
+                bus_write(base + 5, 2 * 100);
+                bus_write(base + 6, 2 * 250);
+                for t in 0 to 95 loop
+                    bus_write(base + 13, t);
+                    settle;
+                    check_equal(line_rise, line_latency + 100 * 1.25 ns + t * 20 ps, "rise, tap " & integer'image(t));
+                    check_equal(line_fall, line_latency + 250 * 1.25 ns + t * 20 ps, "fall, tap " & integer'image(t));
+                end loop;
+
             elsif run("read_only_registers") then
                 bus_read(base + 8, value);  check_equal(value, 16#4850_030F#, "build word");
                 bus_read(base + 10, value); check_equal(value, 500_000, "fast clock kHz");
@@ -240,6 +335,6 @@ begin
         test_runner_cleanup(runner);
     end process;
 
-    test_runner_watchdog(runner, 50 ms);
+    test_runner_watchdog(runner, 5 ms);
 
 end architecture vunit_simulation;

@@ -12,10 +12,14 @@ library ieee;
 --   trigger  high for the first trigger fast clocks of each period (CH1)
 --   ref      the reference edge, unmodulated (CH2)
 --   a        the PWM under test: symmetric around its center (hrpwm_pkg) (CH3)
---   b        a second channel; its pin is driven by the carry delay line (scheme C,
---            carry_inject_line): b's edges at whole fast clocks (its HI bit, a level), two fast
---            clocks later, delayed by the tap register 13 picks, with no output register (CH4). b_hi / b_lo stay as
---            outputs for the testbench.
+--   b        the PWM of scheme C: each edge at a whole fast clock, delayed by a tap of the carry
+--            delay line (carry_inject_line), with no output register (CH4). Mode 1, the PWM:
+--            symmetric around its center, center and duty in 1/256 of a fast clock; the
+--            fraction of each edge becomes a tap through the taps per clock (register 18, the
+--            line's calibration). Mode 0, to measure the line: b's rise and fall (registers 5, 6,
+--            whole clocks: the half is dropped), both delayed by register 13's tap. The pulse
+--            is kept between fast clock 64 and period - 8; under 6 fast clocks there is none.
+--            b_hi / b_lo, b through DDIO bits as a, are for the testbench.
 -- The registers are on the bus clock; their edges are worked out here and cross to the fast
 -- domain whole, taken there at a period start (applied counts them).
 --
@@ -36,6 +40,10 @@ library ieee;
 --   13 RW the delay line's tap, 0 .. g_taps - 1 (0)
 --   14 RW the delay line's enable, bit 0 (1): b's pin is low without it
 --   15 R  the delay line's taps (g_taps)
+--   16 RW b's center, 1/256 fast clock   (3/4 of the period)
+--   17 RW b's duty, 1/256 fast clock     (1/10 of the period)
+--   18 RW the line's taps in a fast clock, times 256 (for 21.25 ps a tap)
+--   19 RW b's mode: 0 manual (registers 5, 6, 13), 1 PWM (registers 16 .. 18)
 entity hrpwm_harness is
     generic(
         g_base_address   : natural := 1400;
@@ -70,6 +78,11 @@ architecture rtl of hrpwm_harness is
         return to_integer(unsigned(v(16 downto 0)));
     end function;
 
+    function wide(v : std_logic_vector) return natural is
+    begin
+        return to_integer(unsigned(v(21 downto 0)));
+    end function;
+
     constant defaults : hrpwm_settings := hrpwm_default_settings(g_default_period);
 
     signal period_r   : std_logic_vector(31 downto 0) := to_slv(defaults.period);
@@ -82,8 +95,31 @@ architecture rtl of hrpwm_harness is
     signal trigger_r  : std_logic_vector(31 downto 0) := to_slv(defaults.trigger);
     signal tap_r      : std_logic_vector(31 downto 0) := to_slv(0);
     signal line_on_r  : std_logic_vector(31 downto 0) := to_slv(1);
-    signal tap_select : natural range 0 to g_taps - 1 := 0;
-    signal b_level, line_level : std_logic;
+    signal center_r   : std_logic_vector(31 downto 0) := to_slv(192 * g_default_period);
+    signal duty_r     : std_logic_vector(31 downto 0) := to_slv(256 * g_default_period / 10);
+    signal per_clock_r : std_logic_vector(31 downto 0) := to_slv(1_000_000_000 / g_fast_khz * 25600 / 2125);
+    signal mode_r     : std_logic_vector(31 downto 0) := to_slv(0);
+
+    -- b's edges worked out in steps, a clock each: in 1/256 fast clock, kept in the pulse's
+    -- range, the fraction times the taps per clock, the whole clock and the tap
+    subtype position is natural range 0 to 2**22 - 1;
+    signal rise_256, fall_256, rise_kept, fall_kept : position := 0;
+    signal rise_product, fall_product : natural range 0 to 2**24 - 1 := 0;
+    signal rise_clock, fall_clock, rise_k, fall_k : natural range 0 to 2**14 - 1 := 0;
+    subtype line_tap is natural range 0 to g_taps - 1;
+    signal rise_tap, fall_tap, staged_rise_tap, staged_fall_tap : line_tap := 0;
+    signal load_taps : std_logic := '0';
+    signal line_rise_tap, line_fall_tap : line_tap := 0;
+    signal lead, hold, lead_on, hold_on : std_logic;
+
+    function to_tap(product : natural) return line_tap is
+        constant tap : natural := (product + 2**15) / 2**16;
+    begin
+        if tap > g_taps - 1 then
+            return g_taps - 1;
+        end if;
+        return tap;
+    end function;
 
     constant build_word : std_logic_vector(31 downto 0) :=
         x"4850" & std_logic_vector(to_unsigned(g_outdelay_a, 8)) & std_logic_vector(to_unsigned(g_outdelay_b, 8));
@@ -93,8 +129,8 @@ architecture rtl of hrpwm_harness is
     signal staging  : hrpwm_edges := hrpwm_default_edges(g_default_period);
     -- a write starts settle: the edges are worked out a clock after the registers and staged
     -- once settle has run out with no other write, so a burst of writes crosses as one
-    signal settle   : natural range 0 to 3 := 0;
-    signal pending  : boolean := false;
+    signal settle   : natural range 0 to 7 := 7;
+    signal pending  : boolean := true;       -- the defaults cross once at power-up
     signal staged   : boolean := false;
     signal request  : std_logic := '0';
     signal ack, ack_meta, ack_sync, ack_seen : std_logic := '0';
@@ -106,6 +142,10 @@ begin
 
     process(clock)
         variable written : boolean;
+        variable period, first, last : position;
+        variable center, duty        : position;
+        variable levels  : hrpwm_line_levels;
+        variable crossed : hrpwm_edges;
     begin
         if rising_edge(clock) then
             init_bus(bus_out);
@@ -125,15 +165,14 @@ begin
             connect_data_to_address(bus_in, bus_out, g_base_address + 13, tap_r);
             connect_data_to_address(bus_in, bus_out, g_base_address + 14, line_on_r);
             connect_read_only_data_to_address(bus_in, bus_out, g_base_address + 15, to_slv(g_taps));
-            if to_integer(unsigned(tap_r(15 downto 0))) < g_taps then
-                tap_select <= to_integer(unsigned(tap_r(15 downto 0)));
-            else
-                tap_select <= g_taps - 1;
-            end if;
+            connect_data_to_address(bus_in, bus_out, g_base_address + 16, center_r);
+            connect_data_to_address(bus_in, bus_out, g_base_address + 17, duty_r);
+            connect_data_to_address(bus_in, bus_out, g_base_address + 18, per_clock_r);
+            connect_data_to_address(bus_in, bus_out, g_base_address + 19, mode_r);
 
             written := false;
-            for r in 0 to 7 loop
-                if write_to_address_is_requested(bus_in, g_base_address + r) then
+            for r in 0 to 19 loop
+                if (r <= 7 or r = 13 or r >= 16) and write_to_address_is_requested(bus_in, g_base_address + r) then
                     written := true;
                 end if;
             end loop;
@@ -144,13 +183,72 @@ begin
                          b_fall => value(b_fall_r), trigger => value(trigger_r));
             computed <= hrpwm_edges_of(settings);
 
+            -- b, 1: its edges in 1/256 fast clock, the duty symmetric around the center (an edge
+            -- before the period's start is at 0; the range below moves it anyway)
+            if mode_r(0) = '1' then
+                center := wide(center_r);
+                duty   := wide(duty_r);
+                if center >= duty / 2 then
+                    rise_256 <= center - duty / 2;
+                else
+                    rise_256 <= 0;
+                end if;
+                if center + (duty + 1) / 2 <= position'high then
+                    fall_256 <= center + (duty + 1) / 2;
+                else
+                    fall_256 <= position'high;
+                end if;
+            else
+                rise_256 <= value(b_rise_r) / 2 * 256;
+                fall_256 <= value(b_fall_r) / 2 * 256;
+            end if;
+            -- 2: kept in the range a pulse may have
+            period := to_integer(computed.period_less_4) + 4;
+            first  := line_first_clock * 256;
+            last   := 0;
+            if period > line_last_clocks then
+                last := (period - line_last_clocks) * 256;
+            end if;
+            rise_kept <= rise_256;
+            if rise_256 < first then
+                rise_kept <= first;
+            end if;
+            fall_kept <= fall_256;
+            if fall_256 > last then
+                fall_kept <= last;
+            end if;
+            -- 3: the whole clocks and the fractions' taps
+            rise_clock   <= rise_kept / 256;
+            fall_clock   <= fall_kept / 256;
+            rise_product <= (rise_kept mod 256) * to_integer(unsigned(per_clock_r(14 downto 0)));
+            fall_product <= (fall_kept mod 256) * to_integer(unsigned(per_clock_r(14 downto 0)));
+            -- 4
+            rise_k <= rise_clock;
+            fall_k <= fall_clock;
+            if mode_r(0) = '1' then
+                rise_tap <= to_tap(rise_product);
+                fall_tap <= to_tap(fall_product);
+            elsif to_integer(unsigned(tap_r(15 downto 0))) < g_taps then
+                rise_tap <= to_integer(unsigned(tap_r(6 downto 0)));
+                fall_tap <= to_integer(unsigned(tap_r(6 downto 0)));
+            else
+                rise_tap <= g_taps - 1;
+                fall_tap <= g_taps - 1;
+            end if;
+
             if written then
-                settle  <= 3;
+                settle  <= 7;
                 pending <= true;
             elsif settle > 0 then
                 settle <= settle - 1;
             elsif pending and request = ack_sync and not staged then
-                staging <= computed;
+                levels  := line_levels(rise_k, fall_k);
+                crossed := computed;
+                crossed.lead := levels.lead;
+                crossed.hold := levels.hold;
+                staging <= crossed;
+                staged_rise_tap <= rise_tap;
+                staged_fall_tap <= fall_tap;
                 staged  <= true;
                 pending <= false;
             end if;
@@ -164,8 +262,14 @@ begin
             ack_meta <= ack;
             ack_sync <= ack_meta;
             ack_seen <= ack_sync;
+            -- taken at a period start, a few bus clocks ago: b's line is low until fast clock 64, so
+            -- its taps change now
+            load_taps <= '0';
             if ack_sync /= ack_seen then
-                applied <= applied + 1;
+                applied   <= applied + 1;
+                load_taps <= '1';
+                line_rise_tap <= staged_rise_tap;
+                line_fall_tap <= staged_fall_tap;
             end if;
             toggle_meta <= toggle;
             toggle_sync <= toggle_meta;
@@ -189,20 +293,25 @@ begin
         ,ref_lo        => ref_lo
         ,a_hi          => a_hi
         ,a_lo          => a_lo
-        ,b_hi          => b_level
+        ,b_hi          => b_hi
         ,b_lo          => b_lo
+        ,lead          => lead
+        ,hold          => hold
     );
-    b_hi <= b_level;
 
-    -- scheme C on b's pin: b's level (whole fast clocks) through the injection delay line
-    line_level <= b_level and line_on_r(0);
+    -- scheme C on b's pin
+    lead_on <= lead and line_on_r(0);
+    hold_on <= hold and line_on_r(0);
     u_line : entity work.carry_inject_line
     generic map(g_taps => g_taps)
     port map(
         clock       => clock
         ,fast_clock => fast_clock
-        ,tap_select => tap_select
-        ,level_in   => line_level
+        ,load       => load_taps
+        ,rise_tap   => line_rise_tap
+        ,fall_tap   => line_fall_tap
+        ,lead       => lead_on
+        ,hold       => hold_on
         ,edge_out   => b_delayed
     );
 

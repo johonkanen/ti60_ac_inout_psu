@@ -530,7 +530,34 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   real. On the fall it is mainly every other carry cell, +-14 ps; the rise hardly has that.
   Not explained (clock skew between the launch registers and the carry cells themselves are the
   candidates). One board, room temperature; not repeated on a rebuilt image.
-- Next for scheme C (the hole is closed, above): ~~close the hole~~ (more taps or a better placed tree), the injection design
+- **b as a PWM through the line (2026-12-22, on the board):** `hrpwm_harness` registers 16 center, 17
+  duty (1/256 fast clock), 18 taps per clock x 256 (the calibration), 19 mode (1: PWM; 0: the
+  manual tap of register 13). One line does both edges: `lead` launches the pulse at the rise's
+  tap, `hold` takes over two clocks later at the fall's tap and ends it (`hrpwm_pkg`'s
+  line_levels). New settings at a period start, the taps just after it while the line is low: the
+  pulse lies between clock 64 (80 ns) and period - 8, and is at least 6 clocks (7.5 ns), or lead's
+  own end would stretch it. Width swept in 98 ps steps over 6.25 ns, five clock boundaries, two
+  runs each (`measure.py sweep --what pwm`, `plot_pwm.py`; `results/2026-12-22_sweep_pwm_800MHz_*`):
+
+  | taps per clock | width error | rms | step, 98 ps asked |
+  |---|---|---|---|
+  | 58.8 (from the tap sweep's slope) | -63..+66 ps | 31 ps | 11..218 ps |
+  | 57.6 (from the PWM's own drift over a clock) | -40..+56 ps | 22 ps | 48..165 ps |
+
+  No step goes backwards. What is left is mostly the taps' own unevenness (the tap sweep
+  predicts the first run's errors with a correlation of 0.79): a table of the taps' delays in
+  place of the one factor should take the edges from about 20 to 12..14 ps rms. Register 18's
+  power-up default is still 58.8. The settings were still while measured: the scope folds many
+  equal periods, so changes from period to period are only tested in simulation.
+- **The routing lock is off again (`efx_pnr_settings.ini`: placement only).** The first PWM image,
+  built with hrpwm_inject's .rcf taken from the design before the PWM logic (CRC e9bc6019), was
+  tried and never confirmed itself: back to golden. The same design with the placement and the
+  per-tap limits but no .rcf (CRC 8c99d8d2) runs. The build with the .rcf had reported no error, no
+  overlap and closed timing. Not proven to be the .rcf (the failing image was not tried twice),
+  but it is not needed either: without it every step is still 21 ps in the model, only the fixed
+  way to the pin differs (22 ps). The freeze tests before this compared models, not images.
+- Next for scheme C: the calibration table, the drift with temperature, period-to-period changes,
+  and the PSU's modulators. Before (done): ~~close the hole~~ (more taps or a better placed tree), the injection design
   without a tree, the drift with temperature, and the line in a PWM (rise and fall lines).
 
 ## Risks

@@ -27,6 +27,8 @@ package hrpwm_pkg is
         ref     : hrpwm_edge;
         a       : hrpwm_edge;
         b       : hrpwm_edge;
+        lead    : hrpwm_edge;    -- the delay line's two levels, see line_levels
+        hold    : hrpwm_edge;
     end record;
 
     type hrpwm_settings is record
@@ -51,6 +53,25 @@ package hrpwm_pkg is
     -- channel a's rise and fall in fine steps
     function symmetric_rise(period, center, duty : natural) return natural;
     function symmetric_fall(period, center, duty : natural) return natural;
+
+    -- A pulse through the carry delay line (carry_inject_line), from clock rise_k to clock fall_k,
+    -- each edge delayed by its own tap: lead launches it at the rise's tap and lets go after
+    -- line_lead clocks, hold launches the same level at the fall's tap from line_overlap clocks
+    -- on, while lead still holds the line high (the line is up to about 2 ns long: under
+    -- line_overlap clocks), and ends it.
+    constant line_overlap : positive := 2;
+    constant line_lead    : positive := 4;
+    type hrpwm_line_levels is record
+        lead : hrpwm_edge;
+        hold : hrpwm_edge;
+    end record;
+    -- The taps change on the bus clock after the period start, while the line is low, so the pulse
+    -- is kept to line_first_clock .. period - line_last_clocks. A pulse ends line_overlap clocks
+    -- after lead at the earliest, or lead's own end, on its way from a long tap, would stretch it:
+    -- a pulse under line_lead + line_overlap clocks is left out (low all period).
+    constant line_first_clock : positive := 64;
+    constant line_last_clocks : positive := 8;
+    function line_levels(rise_k, fall_k : natural) return hrpwm_line_levels;
 
 end package hrpwm_pkg;
 
@@ -120,12 +141,22 @@ package body hrpwm_pkg is
                 trigger => edge(0, 2 * t),
                 ref     => edge(wrap(s.ref_rise, f), wrap(s.ref_fall, f)),
                 a       => edge(symmetric_rise(p, s.a_center, s.a_duty), symmetric_fall(p, s.a_center, s.a_duty)),
-                b       => edge(wrap(s.b_rise, f), wrap(s.b_fall, f)));
+                b       => edge(wrap(s.b_rise, f), wrap(s.b_fall, f)),
+                lead    => edge(0, 0), hold => edge(0, 0));    -- low: the harness fills them in
     end function;
 
     function hrpwm_default_edges(period : natural) return hrpwm_edges is
     begin
         return hrpwm_edges_of(hrpwm_default_settings(period));
+    end function;
+
+    function line_levels(rise_k, fall_k : natural) return hrpwm_line_levels is
+    begin
+        if fall_k < rise_k + line_lead + line_overlap then
+            return (lead => edge(0, 0), hold => edge(0, 0));
+        end if;
+        return (lead => edge(2 * rise_k, 2 * (rise_k + line_lead)),
+                hold => edge(2 * (rise_k + line_overlap), 2 * fall_k));
     end function;
 
 end package body hrpwm_pkg;

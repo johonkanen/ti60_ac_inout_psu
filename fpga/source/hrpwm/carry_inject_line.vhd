@@ -19,10 +19,13 @@ library efxphysicallib;
 -- project's insert-carry-skip must be 0). It replaces the two end cells, which simplify, by
 -- equivalents of its own: chain[1].u_add__AUX_ADD_CI and chain[<last>].u_add__AUX_ADD_CO.
 --
--- level_in is registered in g_groups copies, each feeding g_taps / g_groups launch registers:
--- the edge comes out two fast clocks after level_in, plus the line. tap_select is on the bus
--- clock and static while the line is used: changing it moves the level from one launch
--- register to another, which may glitch the output.
+-- A pulse has two taps, one for each edge (hrpwm_pkg's line_levels): lead launches it at
+-- rise_tap's cell; hold, which comes on while lead is still up and after its edge has left the
+-- line, keeps it at fall_tap's cell and ends it there. The chain being an OR, the output stays
+-- high through the handover; hold must outlast lead by the line's length too. lead and hold are registered in g_groups copies, each feeding
+-- g_taps / g_groups launch registers: an edge comes out two fast clocks after its level, plus the
+-- line. The taps are taken on the bus clock when load is set, which must be while both levels
+-- are low, as the launch registers see them, and stay so until the new taps have reached them.
 entity carry_inject_line is
     generic(
         g_taps   : positive := 96;
@@ -31,8 +34,11 @@ entity carry_inject_line is
     port(
         clock      : in std_logic;
         fast_clock : in std_logic;
-        tap_select : in natural range 0 to g_taps - 1;
-        level_in   : in std_logic;
+        load       : in std_logic;
+        rise_tap   : in natural range 0 to g_taps - 1;
+        fall_tap   : in natural range 0 to g_taps - 1;
+        lead       : in std_logic;
+        hold       : in std_logic;
         edge_out   : out std_logic
     );
 end entity carry_inject_line;
@@ -41,14 +47,16 @@ architecture rtl of carry_inject_line is
 
     constant group_size : positive := g_taps / g_groups;
 
-    signal selected : std_logic_vector(0 to g_taps - 1) := (others => '0');
-    signal fanout   : std_logic_vector(0 to g_groups - 1) := (others => '0');
+    signal rise_at  : std_logic_vector(0 to g_taps - 1) := (others => '0');
+    signal fall_at  : std_logic_vector(0 to g_taps - 1) := (others => '0');
+    signal leads    : std_logic_vector(0 to g_groups - 1) := (others => '0');
+    signal holds    : std_logic_vector(0 to g_groups - 1) := (others => '0');
     signal launch   : std_logic_vector(0 to g_taps - 1) := (others => '0');
     signal carry    : std_logic_vector(0 to g_taps) := (others => '0');
 
     -- not on carry: that would send it through general routing
     attribute syn_keep : boolean;
-    attribute syn_keep of selected, fanout, launch : signal is true;
+    attribute syn_keep of rise_at, fall_at, leads, holds, launch : signal is true;
 
 begin
 
@@ -57,22 +65,22 @@ begin
     process(clock)
     begin
         if rising_edge(clock) then
-            for k in 0 to g_taps - 1 loop
-                if tap_select = g_taps - 1 - k then
-                    selected(k) <= '1';
-                else
-                    selected(k) <= '0';
-                end if;
-            end loop;
+            if load = '1' then
+                rise_at <= (others => '0');
+                fall_at <= (others => '0');
+                rise_at(g_taps - 1 - rise_tap) <= '1';
+                fall_at(g_taps - 1 - fall_tap) <= '1';
+            end if;
         end if;
     end process;
 
     process(fast_clock)
     begin
         if rising_edge(fast_clock) then
-            fanout <= (others => level_in);
+            leads <= (others => lead);
+            holds <= (others => hold);
             for k in 0 to g_taps - 1 loop
-                launch(k) <= fanout(k / group_size) and selected(k);
+                launch(k) <= (leads(k / group_size) and rise_at(k)) or (holds(k / group_size) and fall_at(k));
             end loop;
         end if;
     end process;
