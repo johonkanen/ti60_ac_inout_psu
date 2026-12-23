@@ -38,12 +38,10 @@
         <efx:design_file name="ethernet/ethernet_subsystem.vhd" version="default" library="default" />
         <efx:design_file name="ad_subsystem.vhd" version="default" library="default" />
         <efx:design_file name="gate_power.vhd" version="default" library="default" />
-        <efx:design_file name="hrpwm_build_pkg.vhd" version="default" library="default" />
-        <efx:design_file name="../source/hrpwm/hrpwm_pkg.vhd" version="default" library="default" />
-        <efx:design_file name="../source/hrpwm/fast_edge_channel.vhd" version="default" library="default" />
-        <efx:design_file name="../source/hrpwm/hrpwm_fast_core.vhd" version="default" library="default" />
-        <efx:design_file name="../source/hrpwm/carry_inject_line.vhd" version="default" library="default" />
-        <efx:design_file name="../source/hrpwm/hrpwm_harness.vhd" version="default" library="default" />
+        <efx:design_file name="../source/hrpwm/fine_edge_pkg.vhd" version="default" library="default" />
+        <efx:design_file name="../source/hrpwm/fine_edge_output.vhd" version="default" library="default" />
+        <efx:design_file name="../source/hrpwm/fine_phase_shift_modulator.vhd" version="default" library="default" />
+        <efx:design_file name="../source/hrpwm/fine_phase_shift_harness.vhd" version="default" library="default" />
         <efx:design_file name="../source/hVHDL_fixed_point/fixed_dsp/fixed_dsp.vhd" version="default" library="default" />
         <efx:design_file name="../source/hVHDL_fixed_point/fixed_dsp/arch_rtl_fixed_dsp.vhd" version="default" library="default" />
         <efx:design_file name="../source/hVHDL_memory_library/vhdl2008/dp_ram_w_configurable_records.vhd" version="default" library="default" />

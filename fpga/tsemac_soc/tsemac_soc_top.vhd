@@ -10,7 +10,6 @@ library ieee;
     use work.fixed_format_pkg.all;
     use work.scaler_channels_pkg.all;
     use work.output_control_program_pkg.boost_max_readings;
-    use work.hrpwm_build_pkg.all;
 
 -- The ti60_ac_psu control board's FPGA design, for Zephyr on the Sapphire SoC:
 --   sapphire_subsystem  the Efinix IP cores: the Sapphire SoC with the HyperRAM as its main
@@ -44,9 +43,9 @@ library ieee;
 --                       cascaded control (1180..) on a microprogram processor, which runs the
 --                       input boost's voltage control too
 --   input_boost_control the input bridge as a boost from a DC source (1260..)
---   hrpwm_harness       hrpwm branch: the high-resolution PWM tests on the right-hand
---                       header's scope probes (1400..), on the LCD's SCK and LED and the
---                       touch screen's CLK pins (docs/hrpwm_plan.md)
+--   fine_phase_shift_harness  hrpwm branch: a phase shift modulator with edges placed by four
+--                       carry delay lines, on the right-hand header's scope probes (1400..),
+--                       the LCD's SCK and LED and the touch screen's CLK pins among them
 -- The relays are held low.
 -- The transmit stream fills in IPv4, TCP, UDP and ICMP checksums on its way to the MAC
 -- (ethernet/ethernet_subsystem.vhd, ethernet/tx_checksum_inserter.vhd).
@@ -127,16 +126,14 @@ entity tsemac_soc_top is
         ;touch_cs, touch_din : out std_logic
         -- the HRPWM harness: CH1 trigger (GPIOR_24), CH2 reference (lcd_sck's GPIOR_N_13),
         -- CH3 channel a (lcd_led's GPIOR_P_16), CH4 channel b (touch_clk's GPIOR_P_18)
-        ;hrpwm_trigger : out std_logic
-        -- its fast clock: PLL_BR0 on io_tseClk / 2 (hrpwm_pll_ref, a register: a PLL output
+        ;hrpwm_out1, hrpwm_out2, hrpwm_out3, hrpwm_out4 : out std_logic    -- no registers
+        -- its clocks: PLL_BR0 on io_tseClk / 2 (hrpwm_pll_ref, a register: a PLL output
         -- clock may not drive logic or a PLL's core reference itself)
-        ;hrpwm_fast_clk   : in std_logic
-        ;hrpwm_pll_locked : in std_logic
-        ;hrpwm_pll_ref    : out std_logic
+        ;hrpwm_fast_clk     : in std_logic   -- 750 MHz
+        ;hrpwm_pwm_clk      : in std_logic   -- 125 MHz
+        ;hrpwm_pll_locked   : in std_logic
+        ;hrpwm_pll_ref      : out std_logic
         ;hrpwm_pll_feedback : in std_logic   -- its CLKOUT1, the PLL's core feedback, unused here
-        ;hrpwm_ref_HI, hrpwm_ref_LO : out std_logic
-        ;hrpwm_a_HI, hrpwm_a_LO     : out std_logic
-        ;hrpwm_b                    : out std_logic   -- the carry delay line's output, no register
         ;touch_dout : in std_logic
 
         ;system_uart_0_io_txd : out std_logic
@@ -232,6 +229,7 @@ architecture rtl of tsemac_soc_top is
     signal bus_from_version     : fpga_interconnect_record := init_fpga_interconnect;
     constant panel_hold_clocks  : natural := 12500000;     -- 100 ms
     signal panel_stop, panel_stopping, panel_stop_dhb : boolean := false;
+    constant with_panel         : boolean := false;    -- the LCD and its touch screen
     signal touch_stop           : boolean;
     signal bus_from_sequencer   : fpga_interconnect_record := init_fpga_interconnect;
     signal bus_from_hrpwm       : fpga_interconnect_record := init_fpga_interconnect;
@@ -397,23 +395,18 @@ begin
     end process;
     hrpwm_pll_ref <= hrpwm_ref_toggle;
 
-    u_hrpwm : entity work.hrpwm_harness
-    generic map(g_base_address => hrpwm_registers.base, g_outdelay_a => hrpwm_outdelay_a,
-                g_outdelay_b => hrpwm_outdelay_b, g_fast_khz => hrpwm_fast_khz,
-                g_default_period => hrpwm_default_period)
+    u_phase_shift : entity work.fine_phase_shift_harness
+    generic map(g_base_address => hrpwm_registers.base, g_fast_khz => 750_000)
     port map(
-        clock    => io_tseClk
+        clock       => io_tseClk
+        ,pwm_clock  => hrpwm_pwm_clk
         ,fast_clock => hrpwm_fast_clk
-        ,bus_in  => bus_to_slaves
-        ,bus_out => bus_from_hrpwm
-        ,trigger => hrpwm_trigger
-        ,ref_hi  => hrpwm_ref_HI
-        ,ref_lo  => hrpwm_ref_LO
-        ,a_hi    => hrpwm_a_HI
-        ,a_lo    => hrpwm_a_LO
-        ,b_hi    => open
-        ,b_lo    => open
-        ,b_delayed => hrpwm_b
+        ,bus_in     => bus_to_slaves
+        ,bus_out    => bus_from_hrpwm
+        ,outputs(1) => hrpwm_out1
+        ,outputs(2) => hrpwm_out2
+        ,outputs(3) => hrpwm_out3
+        ,outputs(4) => hrpwm_out4
     );
 ------------------------------------------------------------------------
     -- the golden or application image (image_role_pkg, written by build.sh), and switching
@@ -661,19 +654,30 @@ begin
 
     -- the face panel's LCD (lcd_display.vhd, registers at 1300..): a screen of text, set up and
     -- drawn at start, its text written and redrawn by the software (the IP address)
-    u_lcd : entity work.lcd_display
-    generic map(g_base_address => lcd_registers.base, g_buttons_address => lcd_button_registers.base)
-    port map(
-        clock      => io_tseClk
-        ,bus_in    => bus_to_slaves
-        ,bus_out   => bus_from_lcd
-        ,lcd_cs    => lcd_cs
-        ,lcd_reset => lcd_reset
-        ,lcd_dc    => lcd_dc
-        ,lcd_sck   => lcd_sck
-        ,lcd_mosi  => lcd_mosi
-        ,lcd_led   => lcd_led
-    );
+    -- hrpwm branch: the panel is left out, its SCK, LED and touch CLK pins are the phase shift
+    -- modulator's and the FPGA is full with it; its registers read 0, there is no STOP button
+    no_panel : if not with_panel generate
+        (lcd_cs, touch_cs) <= std_logic_vector'("11");
+        (lcd_reset, lcd_dc, lcd_mosi, touch_din) <= std_logic_vector'("0000");
+        bus_from_lcd   <= init_fpga_interconnect;
+        bus_from_touch <= init_fpga_interconnect;
+        touch_stop     <= false;
+    end generate;
+    g_lcd : if with_panel generate
+        u_lcd : entity work.lcd_display
+        generic map(g_base_address => lcd_registers.base, g_buttons_address => lcd_button_registers.base)
+        port map(
+            clock      => io_tseClk
+            ,bus_in    => bus_to_slaves
+            ,bus_out   => bus_from_lcd
+            ,lcd_cs    => lcd_cs
+            ,lcd_reset => lcd_reset
+            ,lcd_dc    => lcd_dc
+            ,lcd_sck   => lcd_sck
+            ,lcd_mosi  => lcd_mosi
+            ,lcd_led   => lcd_led
+        );
+    end generate;
 
     -- the commit this image was built from (image_role_pkg, written by build.sh), register 1335:
     -- bits 27..0 its hash's first 7 hex digits, bit 31 the tree had changes
@@ -696,18 +700,20 @@ begin
     end process;
 
     -- the touch screen (touch_reader.vhd, registers at 1320..): polled every 5 ms
-    u_touch : entity work.touch_reader
-    generic map(g_base_address => touch_registers.base)
-    port map(
-        clock    => io_tseClk
-        ,bus_in  => bus_to_slaves
-        ,bus_out => bus_from_touch
-        ,t_cs    => touch_cs
-        ,t_clk   => touch_clk
-        ,t_din   => touch_din
-        ,t_dout  => touch_dout
-        ,stop_out => touch_stop
-    );
+    g_touch : if with_panel generate
+        u_touch : entity work.touch_reader
+        generic map(g_base_address => touch_registers.base)
+        port map(
+            clock    => io_tseClk
+            ,bus_in  => bus_to_slaves
+            ,bus_out => bus_from_touch
+            ,t_cs    => touch_cs
+            ,t_clk   => touch_clk
+            ,t_din   => touch_din
+            ,t_dout  => touch_dout
+            ,stop_out => touch_stop
+        );
+    end generate;
 
     -- the supply's start and stop in order (supply_sequencer.vhd, registers at 1340..): the
     -- gate driver supplies, the input boost to its reference, then the DHB (held running), idle;

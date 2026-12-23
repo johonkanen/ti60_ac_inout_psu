@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""The phase shift modulator with fine edges (source/hrpwm/fine_phase_shift_harness.vhd) on the
+ADP3450: output n on CHn: 1 primary high, 2 primary low, 3 secondary high, 4 secondary low. The
+scope and the folding are measure.py's; the reference it folds on is output 2 (CH2).
+
+    measure_phase_shift.py info
+    measure_phase_shift.py taps [--captures 4] --out DIR
+                               every output's line, tap by tap, all four at once: the manual pattern,
+                               every edge 250 ns or more from the others, output 2 too, whose own
+                               taps are then timed against output 1's still ones in a second part
+    measure_phase_shift.py tables --out FILE.json TAPS_DIR [TAPS_DIR ...]
+                               the calibration tables from them (tap_table.py's choice of taps)
+    measure_phase_shift.py load FILE.json
+    measure_phase_shift.py phase --codes=-32:33 [--step 25] [--tables FILE.json] --out DIR
+                               the modulator running: the phase stepped (25: 98 ps), the
+                               secondary's edges against the primary's, and the dead times
+    measure_phase_shift.py waves [--phase N] --out FILE.png     the four outputs over a period
+
+Times are set in 1/2048 of the 125 MHz pwm clock, 3.90625 ps.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.request
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))    # python -I leaves it out
+import measure as m  # noqa: E402
+
+UNIT_PS = 8000 / 2048
+REG = {"period": 0, "phase": 1, "deadtime": 2, "mode": 3, "tap": 4, "build": 8, "periods": 9, "fast_khz": 10,
+       "scheme": 11, "applied": 12, "taps": 15, "pattern": 16, "table_word": 32, "table_taps": 33, "table_sum": 34}
+RUN, PATTERN = 1, 2
+# the manual pattern, pwm clocks: rises and falls of outputs 1 .. 4, all at least 31 clocks apart
+PATTERN_CLOCKS = [(60, 373), (100, 413), (140, 453), (180, 493)]
+PERIOD = 626
+FAST_PS = 8000 / 6
+
+
+class Board:
+    def __init__(self, address=m.BOARD):
+        self.address = address
+        v = self.read("build", 5)
+        if v[0] >> 16 != 0x4850 or v[3] != 2:
+            sys.exit(f"no phase shift harness in the FPGA image (scheme {v[3]})")
+        self.fast_khz = v[2]
+
+    def read(self, name, n=1):
+        with urllib.request.urlopen(f"http://{self.address}/reg?a={m.BASE + REG[name]}&n={n}", timeout=5) as r:
+            return json.load(r)["v"]
+
+    def post(self, register, value):
+        req = urllib.request.Request(f"http://{self.address}/reg?a={m.BASE + register}&w={int(value) & 0xffffffff}",
+                                     method="POST", data=b"")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.load(r)["v"][0]
+
+    def set(self, **values):
+        """Writes settings, one after the other, and waits until the modulator uses them."""
+        for name, value in values.items():
+            if self.post(REG[name], value) != int(value) & 0xffffffff:
+                sys.exit(f"{name}: {value} not taken")
+        time.sleep(0.003)
+
+    def set_pattern(self, clocks):
+        for i, t in enumerate(x for pair in clocks for x in pair):
+            self.post(REG["pattern"] + i, round(t * 2048))
+        time.sleep(0.003)
+
+    def load(self, tables):
+        """tables: [{"rise": 256 taps, "fall": 256 taps}, ...] for outputs 1 .. 4."""
+        taps = [t for o in tables for e in ("rise", "fall") for t in o[e]]
+        self.post(REG["table_word"], 0)
+        for i in range(0, len(taps), 4):
+            self.post(REG["table_taps"], sum(t << (8 * j) for j, t in enumerate(taps[i:i + 4])))
+        word, _, total = self.read("table_word", 3)
+        if total != sum(taps) or word != 0:
+            sys.exit(f"the tables did not load: sum {total} for {sum(taps)}")
+
+
+def edges(scope, captures, expect, reference, windows=20e-9):
+    """Every output's rise and fall, seconds from output reference's rise, one row a capture:
+    {(output, "rise" | "fall"): array}. expect gives where to look, seconds from output 2's rise,
+    by output: (rise, fall)."""
+    out = {(o, e): [] for o in range(1, 5) for e in ("rise", "fall")}
+    period = 0
+    for _ in range(captures):
+        tb, waves, period = m.fold(scope.capture(), scope.fs)
+        cross = {ch: m.folded_edges(tb, w) for ch, w in waves.items()}
+        zero = m.nearest(cross[2][0], period / 4, period)
+        if zero is None:
+            print("  a capture did not fold: left out", flush=True)
+            continue
+        got = {(o, e): m.nearest(cross[o][i], zero + expect[o][i], period, windows)
+               for o in range(1, 5) for i, e in enumerate(("rise", "fall"))}
+        for k, v in got.items():
+            base = got[(reference, "rise")]
+            if v is None or base is None:
+                print(f"  output {k[0]}'s {k[1]} not where expected", flush=True)
+                out[k].append(np.nan)
+            else:
+                out[k].append((v - base + period / 2) % period - period / 2)
+    return {k: np.array(v) for k, v in out.items()}, period
+
+
+def stats(v):
+    v = v[np.isfinite(v)] * 1e12
+    return {"ps": float(np.mean(v)), "std_ps": float(np.std(v, ddof=1)) if len(v) > 1 else None, "n": len(v)}
+
+
+def pattern_expect(clocks):
+    t = lambda c: ((c - clocks[1][0]) % PERIOD) * 8e-9
+    return {o + 1: (t(r), t(f)) for o, (r, f) in enumerate(clocks)}
+
+
+def cmd_taps(b, a):
+    """Outputs 1, 3, 4 stepped together against output 2 held at tap 0, then output 2 against
+    output 1 held."""
+    os.makedirs(a.out, exist_ok=True)
+    scope = m.Scope(samples=a.samples)
+    expect = pattern_expect(PATTERN_CLOCKS)
+    points = []
+    try:
+        b.set(period=PERIOD)
+        b.set_pattern(PATTERN_CLOCKS)
+        for moving, still in (((1, 3, 4), 2), ((2,), 1)):
+            # the still output keeps its table: its edges are at a clock's start, one fixed tap
+            mode = RUN | PATTERN | sum(1 << (3 + o) for o in moving)
+            for tap in range(96):
+                b.set(tap=tap, mode=mode)
+                got, period = edges(scope, a.captures, expect, still)
+                points.append({"tap": tap, "outputs": list(moving), **{f"{o}_{e}": stats(got[(o, e)])
+                               for o in moving for e in ("rise", "fall")}})
+    finally:
+        b.set(tap=0, mode=RUN)
+        scope.close()
+    with open(os.path.join(a.out, "taps.json"), "w") as f:
+        json.dump({"fast_khz": b.fast_khz, "points": points}, f)
+    print("saved", a.out)
+
+
+def tap_delays(dirs):
+    """{(output, edge): 96 delays (ps), sweeps averaged}, from each line's own straight-line tap 0."""
+    d = {}
+    for path in dirs:
+        for p in json.load(open(os.path.join(path, "taps.json")))["points"]:
+            for o in p["outputs"]:
+                for e in ("rise", "fall"):
+                    d.setdefault((o, e), np.zeros((len(dirs), 96)))[dirs.index(path), p["tap"]] = p[f"{o}_{e}"]["ps"]
+    out = {}
+    for k, v in d.items():
+        y = v.mean(axis=0)
+        out[k] = y - np.polyfit(np.arange(96), y, 1)[1]
+    return out
+
+
+def cmd_tables(b, a):
+    from tap_table import nearest_taps
+    d = tap_delays(a.dirs)
+    clock_ps = 1e9 / json.load(open(os.path.join(a.dirs[0], "taps.json")))["fast_khz"]
+    # one start for all lines, so that no edge is moved against another by the choice
+    starts = np.arange(max(v.min() for v in d.values()), min(v.max() for v in d.values()) - clock_ps, 1.0)
+    start = float(min(starts, key=lambda s: sum((nearest_taps(v, s, clock_ps)[1] ** 2).mean() for v in d.values())))
+    tables = []
+    for o in range(1, 5):
+        t = {}
+        for e in ("rise", "fall"):
+            tap, err = nearest_taps(d[(o, e)], start, clock_ps)
+            t[e] = tap.tolist()
+            slope = np.polyfit(np.arange(96), d[(o, e)], 1)[0]
+            r = d[(o, e)] - slope * np.arange(96)
+            print(f"output {o} {e}: {slope:.2f} ps a tap, uneven by {r.std():.1f} ps rms; taps {min(tap)} .. {max(tap)}, "
+                  f"left {err.std():.1f} rms")
+        tables.append(t)
+    with open(a.out, "w") as f:
+        json.dump({"clock_ps": clock_ps, "start_ps": start, "from": a.dirs, "tables": tables}, f)
+    print("saved", a.out)
+
+
+def modulated_expect(phase, dead):
+    """Where the modulator puts the edges, seconds from output 2's rise."""
+    q = PERIOD * 2048 // 4
+    on = [q, 3 * q, q + phase, 3 * q + phase]                # the legs' states: high, low, high, low
+    off = [3 * q, q, 3 * q + phase, q + phase]
+    zero = on[1] + dead
+    t = lambda x: ((x - zero) % (PERIOD * 2048)) * UNIT_PS * 1e-12
+    return {o + 1: (t(on[o] + dead), t(off[o])) for o in range(4)}
+
+
+def cmd_phase(b, a):
+    """The phase stepped in a shuffled order; every edge against output 1's rise."""
+    os.makedirs(a.out, exist_ok=True)
+    if a.tables:
+        b.load(json.load(open(a.tables))["tables"])
+    start, stop = (int(x) for x in a.codes.split(":"))
+    codes = np.arange(start, stop)
+    scope = m.Scope(samples=a.samples)
+    points = {}
+    try:
+        b.set(period=PERIOD, deadtime=a.deadtime, mode=RUN)
+        for c in np.random.default_rng(1).permutation(codes):
+            phase = a.phase + int(c) * a.step
+            b.set(phase=phase)
+            got, period = edges(scope, a.captures, modulated_expect(phase, a.deadtime), 1)
+            points[int(c)] = {"code": int(c), "phase": phase, "phase_ps": phase * UNIT_PS,
+                              **{f"{o}_{e}": stats(v) for (o, e), v in got.items()}}
+    finally:
+        b.set(phase=0)
+        scope.close()
+    with open(os.path.join(a.out, "phase.json"), "w") as f:
+        json.dump({"fast_khz": b.fast_khz, "tables": a.tables, "deadtime": a.deadtime, "step": a.step,
+                   "points": [points[int(c)] for c in codes]}, f)
+    print("saved", a.out)
+
+
+def cmd_waves(b, a):
+    scope = m.Scope(samples=a.samples)
+    try:
+        b.set(period=PERIOD, deadtime=a.deadtime, phase=a.phase, mode=RUN)
+        tb, waves, period = m.fold(scope.capture(), scope.fs)
+    finally:
+        scope.close()
+    first = m.folded_edges(tb, waves[1])[0][0]
+    from plot_linearity import BLUE, GREEN, INK, INK2, ORANGE, PINK, SURFACE, panel, style
+    import matplotlib
+    matplotlib.use("TkAgg" if a.show else "Agg")
+    import matplotlib.pyplot as plt
+    style(plt)
+    fig, ax = plt.subplots(figsize=(8, 5), dpi=100)
+    fig.patch.set_facecolor(SURFACE)
+    panel(ax)
+    x = (tb - first + 0.05 * period) % period - 0.05 * period
+    order = np.argsort(x)
+    for i, (name, colour) in enumerate((("primary high", ORANGE), ("primary low", BLUE), ("secondary high", GREEN),
+                                        ("secondary low", PINK))):
+        ax.plot(x[order] * 1e6, waves[i + 1][order] + (3 - i) * 4.5, color=colour, linewidth=1)
+        ax.text(period * 0.953e6, (3 - i) * 4.5 + 1.2, name, color=colour, fontsize=9)
+    ax.set_yticks([])
+    ax.set_xlim(-0.05 * period * 1e6, period * 1.12e6)
+    ax.set_xlabel("time from the primary high side's turn on (us)")
+    fig.suptitle("Phase shift modulator: the four gate signals", x=0.065, ha="left", fontsize=13, fontweight="bold", color=INK)
+    ax.set_title(f"phase {a.phase * UNIT_PS / 1e3:.1f} ns, dead time {a.deadtime * UNIT_PS / 1e3:.1f} ns, period {period * 1e6:.3f} us",
+                 loc="left", fontsize=10, color=INK2)
+    fig.tight_layout()
+    fig.savefig(a.out, facecolor=SURFACE, dpi=150)
+    print("saved", a.out)
+    if a.show:
+        plt.show()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=("info", "taps", "tables", "load", "phase", "waves"))
+    ap.add_argument("dirs", nargs="*")
+    ap.add_argument("--out")
+    ap.add_argument("--captures", type=int, default=4)
+    ap.add_argument("--samples", type=int, default=2 ** 21)
+    ap.add_argument("--codes", default="-32:33")
+    ap.add_argument("--step", type=int, default=25)
+    ap.add_argument("--phase", type=int, default=80000, help="the phase the codes are counted from; waves: the phase")
+    ap.add_argument("--deadtime", type=int, default=25600)
+    ap.add_argument("--tables")
+    ap.add_argument("--show", action="store_true")
+    a = ap.parse_args()
+    b = None if a.command == "tables" else Board()
+    if a.command == "info":
+        for n, r in REG.items():
+            if n not in ("pattern", "table_taps"):
+                print(f"  {m.BASE + r}  {n:11s} {b.read(n)[0]}")
+    elif a.command == "load":
+        b.load(json.load(open(a.dirs[0]))["tables"])
+        print("tables loaded")
+    else:
+        {"taps": cmd_taps, "tables": cmd_tables, "phase": cmd_phase, "waves": cmd_waves}[a.command](b, a)
+
+
+if __name__ == "__main__":
+    main()

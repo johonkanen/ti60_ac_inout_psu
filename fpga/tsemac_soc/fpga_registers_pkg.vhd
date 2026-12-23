@@ -25,7 +25,7 @@
 --   1335..1339       5      version, HyperRAM status    tsemac_soc/tsemac_soc_top.vhd
 --   1340..1343       4      supply sequencer            tsemac_soc/supply_sequencer.vhd
 --   1360..1371      12      LCD buttons 1 and 2         source/lcd/lcd_display.vhd
---   1400..1463      64      high-resolution PWM tests   source/hrpwm/hrpwm_harness.vhd
+--   1400..1463      64      fine phase shift modulator  source/hrpwm/fine_phase_shift_harness.vhd
 --                           (hrpwm branch; the firmware's /reg reaches only this block)
 --
 -- The firmware has the same numbers (firmware/apps/scope/src/capture_hw.c, the scope's base in

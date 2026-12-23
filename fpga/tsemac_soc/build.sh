@@ -61,8 +61,8 @@ make_project() {
         "end package image_role_pkg;" > "image_role_pkg_$role.vhd"
     # the constraints, with the HRPWM harness's fast clock (hrpwm.sdc, from gen_peri.py)
     cat tsemac_soc.sdc hrpwm.sdc > "tsemac_soc_$role.sdc"
-    # and its injection delay line's (make_inject_sdc.py)
-    [ ! -f hrpwm_inject/line.sdc ] || cat hrpwm_inject/line.sdc >> "tsemac_soc_$role.sdc"
+    # and its delay lines' (make_fine_edge_constraints.py)
+    [ ! -f fine_lines/lines.sdc ] || cat fine_lines/lines.sdc >> "tsemac_soc_$role.sdc"
     sed -e "s/name=\"tsemac_soc\"/name=\"tsemac_soc_$role\"/" \
         -e "s/\"image_role_pkg.vhd\"/\"image_role_pkg_$role.vhd\"/" \
         -e "s/\"tsemac_soc.peri.xml\"/\"tsemac_soc_$role.peri.xml\"/g" \
