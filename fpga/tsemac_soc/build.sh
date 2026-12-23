@@ -57,6 +57,8 @@ make_project() {
 build_role() {
     local role=$1
     efx_run --prj "tsemac_soc_$role.xml" --output_dir "outflow_$role"
+    # before the copy: an image that misses its timing stays out of images/
+    python3 check_timing.py "outflow_$role" "tsemac_soc_$role" tsemac_soc.sdc
     mkdir -p images
     cp "outflow_$role/tsemac_soc_$role.hex" "images/$role.hex"
     cp "outflow_$role/tsemac_soc_$role.bit" "images/$role.bit"
