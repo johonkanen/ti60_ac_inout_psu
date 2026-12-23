@@ -2,6 +2,7 @@
 """The phase as measured: measure_phase_shift.py's phase sweeps with even and with calibrated tables.
 
     plot_phase_shift.py OUT.png --even DIR [DIR ...] --calibrated DIR [DIR ...] [--show]
+                        [--names "even tables" "calibrated tables"]
 
 The secondary high side's turn on against the primary's: its error from the phase set, less the
 mean (the pins' fixed difference), and the step from phase to phase. The statistics (json) have
@@ -23,6 +24,7 @@ ap.add_argument("out")
 ap.add_argument("--even", nargs="+", required=True)
 ap.add_argument("--calibrated", nargs="+", required=True)
 ap.add_argument("--show", action="store_true")
+ap.add_argument("--names", nargs=2, default=("even tables", "calibrated tables"), help="the two, in the plot")
 a = ap.parse_args()
 EDGES = ("3_rise", "3_fall", "4_rise", "4_fall", "2_rise", "2_fall", "1_fall")
 HALF = 626 * 8000 / 2
@@ -73,7 +75,7 @@ fig.suptitle("Phase shift through the delay lines", x=0.065, ha="left", fontsize
 step = np.diff(x).mean()
 axes[0].set_title(f"secondary high against primary high turn on · {step:.0f} ps steps · {len(a.even)} runs each",
                   loc="left", fontsize=10, color=INK2)
-for name, colour, label in (("even", ORANGE, "even tables"), ("calibrated", GREEN, "calibrated tables")):
+for name, colour, label in (("even", ORANGE, a.names[0]), ("calibrated", GREEN, a.names[1])):
     axes[0].plot(x / 1e3, err[name], "o-", color=colour, markersize=3, linewidth=1.2,
                  label="{}: {:+.0f} .. {:+.0f} ps, {} rms".format(label, err[name].min(), err[name].max(), stats[name]["3_rise"]["rms_ps"]))
     axes[1].plot((x[1:] + x[:-1]) / 2e3, np.diff(err[name] + x), "o-", color=colour, markersize=3, linewidth=1.2,

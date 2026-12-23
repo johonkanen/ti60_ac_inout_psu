@@ -25,7 +25,7 @@ architecture vunit_simulation of fine_edge_output_tb is
     signal edge : fine_edge := no_fine_edge;
     signal rise_trim, fall_trim : unsigned(fine_bits - 1 downto 0) := (others => '0');
     signal manual_tap : natural range 0 to 95 := 0;
-    signal table_word : unsigned(6 downto 0) := (others => '0');
+    signal table_word : unsigned(9 downto 0) := (others => '0');
     signal table_data : std_logic_vector(31 downto 0) := (others => '0');
     signal changes : natural := 0;
     signal rose, fell, given_rise, given_fall : time := 0 ns;
@@ -116,14 +116,14 @@ begin
                 end loop;
 
             elsif run("the_table_and_the_manual_tap") then
-                -- rise (5 f + 3) mod 96, fall (7 f + 40) mod 96
-                for i in 0 to 127 loop
+                -- in fast clock s: rise (5 f + 11 s + 3) mod 96, fall (7 f + 13 s + 40) mod 96
+                for i in 0 to 1023 loop
                     for b in 0 to 3 loop
                         q := 4 * (i mod 64) + b;
-                        if i < 64 then w := (5 * q + 3) mod 96; else w := (7 * q + 40) mod 96; end if;
+                        if i < 512 then w := (5 * q + 11 * ((i / 64) mod 8) + 3) mod 96; else w := (7 * q + 13 * ((i / 64) mod 8) + 40) mod 96; end if;
                         table_data(8 * b + 7 downto 8 * b) <= std_logic_vector(to_unsigned(w, 8));
                     end loop;
-                    table_word  <= to_unsigned(i, 7);
+                    table_word  <= to_unsigned(i, 10);
                     table_write <= '1';
                     clocks(1);
                 end loop;
@@ -135,9 +135,9 @@ begin
                     pulse(p, q, 9);
                     -- the fast clock, then the table's tap for the 1/256 of it
                     check_equal(rose - (given_rise - p * t_pwm / 2048) - latency,
-                                (p * 6 / 2048) * t_fast + ((5 * ((p * 6 mod 2048) / 8) + 3) mod 96) * 20 ps, "rise by the table");
+                                (p * 6 / 2048) * t_fast + ((5 * ((p * 6 mod 2048) / 8) + 11 * (p * 6 / 2048) + 3) mod 96) * 20 ps, "rise by the table");
                     check_equal(fell - (given_fall - q * t_pwm / 2048) - latency,
-                                (q * 6 / 2048) * t_fast + ((7 * ((q * 6 mod 2048) / 8) + 40) mod 96) * 20 ps, "fall by the table");
+                                (q * 6 / 2048) * t_fast + ((7 * ((q * 6 mod 2048) / 8) + 13 * (q * 6 / 2048) + 40) mod 96) * 20 ps, "fall by the table");
                 end loop;
                 manual <= '1';
                 for t in 0 to 95 loop

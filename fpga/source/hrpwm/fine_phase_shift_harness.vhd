@@ -28,7 +28,8 @@ library ieee;
 --   16 .. 23 RW the manual pattern: output 1's rise and fall, output 2's, ...
 --   24 .. 31 RW trims, 0 .. 2047: output 1's rises and falls delayed by, output 2's, ... (write them
 --         while bit 0 of register 3 is 0: they go to the outputs as they are)
---   32 RW the table word to write next: output (0 .. 3) x 128 + 64 for the falls + word (0 .. 63)
+--   32 RW the table word to write next: output (0 .. 3) x 1024 + 512 for the falls
+--         + fast clock (0 .. 5) x 64 + word (0 .. 63)
 --   33 W  four taps into it, a byte each; the word moves on
 --   34 R  the sum of the taps written since register 32 was
 --   36 RW the lines' delays measured inside (fine_edge_meter): writing the number of samples starts
@@ -97,8 +98,8 @@ architecture rtl of fine_phase_shift_harness is
     signal toggle, toggle_meta, toggle_sync, toggle_seen : std_logic := '0';
     signal applied, periods : unsigned(31 downto 0) := (others => '0');
 
-    signal table_word  : unsigned(8 downto 0) := (others => '0');
-    signal write_word  : unsigned(8 downto 0) := (others => '0');
+    signal table_word  : unsigned(11 downto 0) := (others => '0');
+    signal write_word  : unsigned(11 downto 0) := (others => '0');
     signal table_sum   : unsigned(31 downto 0) := (others => '0');
     signal table_data  : reg := (others => '0');
     signal table_write : std_logic_vector(0 to 3) := "0000";
@@ -165,7 +166,7 @@ begin
 
             table_write <= "0000";
             if write_to_address_is_requested(bus_in, g_base_address + 32) then
-                table_word <= unsigned(get_slv_data(bus_in)(8 downto 0));
+                table_word <= unsigned(get_slv_data(bus_in)(11 downto 0));
                 table_sum  <= (others => '0');
             end if;
             if write_to_address_is_requested(bus_in, g_base_address + 33) then
@@ -173,7 +174,7 @@ begin
                 table_data <= taps;
                 write_word <= table_word;
                 for i in 0 to 3 loop
-                    if table_word(8 downto 7) = i then table_write(i) <= '1'; end if;
+                    if table_word(11 downto 10) = i then table_write(i) <= '1'; end if;
                 end loop;
                 table_word <= table_word + 1;
                 table_sum  <= table_sum + unsigned(taps(7 downto 0)) + unsigned(taps(15 downto 8))
@@ -292,7 +293,7 @@ begin
             ,manual_tap  => used.tap
             ,table_clock => clock
             ,table_write => table_write(i)
-            ,table_word  => write_word(6 downto 0)
+            ,table_word  => write_word(9 downto 0)
             ,table_data  => table_data
             ,output      => outputs(i + 1)
             ,line_end    => line_ends(i)

@@ -8,8 +8,8 @@ scope and the folding are measure.py's; the reference it folds on is output 2 (C
                                every output's line, tap by tap, all four at once: the manual pattern,
                                every edge 250 ns or more from the others, output 2 too, whose own
                                taps are then timed against output 1's still ones in a second part
-    measure_phase_shift.py slots [--rounds 4] --out DIR
-                               the six fast clock edges in a pwm clock, how even they are
+    measure_phase_shift.py slots [--rounds 4] [--taps 32,44,..] --out DIR
+                               the six fast clock edges in a pwm clock, how even they are, at several taps
     measure_phase_shift.py trims --out FILE.json
                                the pins' fixed offsets measured, trimmed out and measured again
     measure_phase_shift.py tables TAPS_DIR [TAPS_DIR ...] --out FILE.json
@@ -85,14 +85,17 @@ class Board:
         self.set(mode=mode)
 
     def load(self, tables):
-        """tables: [{"rise": 256 taps, "fall": 256 taps}, ...] for outputs 1 .. 4."""
-        taps = [t for o in tables for e in ("rise", "fall") for t in o[e]]
-        self.post(REG["table_word"], 0)
-        for i in range(0, len(taps), 4):
-            self.post(REG["table_taps"], sum(t << (8 * j) for j, t in enumerate(taps[i:i + 4])))
-        word, _, total = self.read("table_word", 3)
-        if total != sum(taps) or word != 0:
-            sys.exit(f"the tables did not load: sum {total} for {sum(taps)}")
+        """tables: [{"rise": taps, "fall": taps}, ...] for outputs 1 .. 4: 256 taps for each of the
+        six fast clocks one after the other, or 256 for all six."""
+        for i, (o, e) in enumerate((o, e) for o in tables for e in ("rise", "fall")):
+            taps = [int(t) for t in o[e]] * (6 if len(o[e]) == 256 else 1)
+            assert len(taps) == 1536
+            self.post(REG["table_word"], 512 * i)
+            for n in range(0, len(taps), 4):
+                self.post(REG["table_taps"], sum(t << (8 * j) for j, t in enumerate(taps[n:n + 4])))
+            word, _, total = self.read("table_word", 3)
+            if total != sum(taps) or word != 512 * i + 384:
+                sys.exit(f"table {i} did not load: sum {total} for {sum(taps)}")
 
 
 def edges(scope, captures, expect, reference, windows=20e-9):
@@ -159,50 +162,58 @@ def cmd_taps(b, a):
 
 
 def cmd_slots(b, a):
-    """The six fast clock edges of a pwm clock: every edge launched from each in turn, by one tap,
-    against a still output, the slots taken in turn --rounds times. Were the fast clock even, they
-    would be a sixth of a clock apart."""
+    """The six fast clock edges of a pwm clock: every edge launched from each in turn, by each of
+    --taps, against a still output, all in a new order each of --rounds times. Were the fast clock
+    even, they would be a sixth of a clock apart."""
     os.makedirs(a.out, exist_ok=True)
     scope = m.Scope(samples=a.samples)
     points = []
+    taps = [int(t) for t in a.taps.split(",")]
+    rng = np.random.default_rng(2)
     try:
-        b.set(period=PERIOD, tap=a.tap)
-        for _ in range(a.rounds):
+        b.set(period=PERIOD)
+        for n in range(a.rounds):
             for moving, still in (((1, 3, 4), 2), ((2,), 1)):
-                for slot in range(6):
+                for i in rng.permutation(6 * len(taps)):
+                    slot, tap = int(i) % 6, taps[int(i) // 6]
                     # a third of a 1/256 fast clock into the slot, clear of its limits
                     at = [(r + (slot / 6 + 0.001 if o + 1 in moving else 0), f + (slot / 6 + 0.001 if o + 1 in moving else 0))
                           for o, (r, f) in enumerate(PATTERN_CLOCKS)]
                     b.set_pattern(at)
-                    b.set(mode=RUN | PATTERN | sum(1 << (3 + o) for o in moving))
+                    b.set(tap=tap, mode=RUN | PATTERN | sum(1 << (3 + o) for o in moving))
                     expect = {o + 1: tuple(((t - PATTERN_CLOCKS[1][0]) % PERIOD) * 8e-9 for t in at[o]) for o in range(4)}
                     got, _ = edges(scope, a.captures, expect, still)
-                    points.append({"slot": slot, "outputs": list(moving),
+                    points.append({"round": n, "slot": slot, "tap": tap, "outputs": list(moving),
                                    **{f"{o}_{e}": stats(got[(o, e)]) for o in moving for e in ("rise", "fall")}})
     finally:
         b.set_pattern(PATTERN_CLOCKS)
         b.set(tap=0, mode=RUN)
         scope.close()
     with open(os.path.join(a.out, "slots.json"), "w") as f:
-        json.dump({"fast_khz": b.fast_khz, "tap": a.tap, "points": points}, f)
-    for k, v in slot_errors([a.out]).items():
-        print(f"output {k[0]} {k[1]}: " + " ".join(f"{x:+6.1f}" for x in v[0]) + f"  ps, +- {v[1]:.1f}")
+        json.dump({"fast_khz": b.fast_khz, "taps": taps, "points": points}, f)
+    print("saved", a.out)
+    for k, (taps, err, se) in slot_errors([a.out]).items():
+        for t, v in zip(taps, err):
+            print(f"output {k[0]} {k[1]}, tap {t:2d}: " + " ".join(f"{x:+6.1f}" for x in v) + f"  ps, +- {se:.1f}")
+        print(f"                    all: " + " ".join(f"{x:+6.1f}" for x in err.mean(axis=0)) + f"  ps, +- {se / np.sqrt(len(taps)):.1f}")
 
 
 def slot_errors(dirs):
-    """{(output, edge): (6 errors against even slots, mean 0 (ps), their standard error)}."""
+    """{(output, edge): (the taps, taps x 6 errors against even slots, each tap's mean 0 (ps), one
+    error's standard error)}."""
     d = {}
     for path in dirs:
         for p in json.load(open(os.path.join(path, "slots.json")))["points"]:
             for o in p["outputs"]:
                 for e in ("rise", "fall"):
-                    d.setdefault((o, e), [[] for _ in range(6)])[p["slot"]].append(p[f"{o}_{e}"]["ps"] - p["slot"] * FAST_PS)
+                    d.setdefault((o, e), {}).setdefault(p["tap"], [[] for _ in range(6)])[p["slot"]].append(p[f"{o}_{e}"]["ps"] - p["slot"] * FAST_PS)
     out = {}
     for k in sorted(d):
-        v = np.array(d[k])
-        v = v - v.mean(axis=0)
-        n = v.shape[1]
-        out[k] = (v.mean(axis=1), float(np.sqrt(v.var(axis=1, ddof=1).mean() / n)) if n > 1 else float("nan"))
+        taps = sorted(d[k])
+        v = np.array([d[k][t] for t in taps])             # taps x 6 x rounds
+        v = v - v.mean(axis=1, keepdims=True)
+        n = v.shape[2]
+        out[k] = (taps, v.mean(axis=2), float(np.sqrt(v.var(axis=2, ddof=1).mean() / n)) if n > 1 else float("nan"))
     return out
 
 
@@ -275,7 +286,7 @@ def cmd_phase(b, a):
         b.set(phase=0)
         scope.close()
     with open(os.path.join(a.out, "phase.json"), "w") as f:
-        json.dump({"fast_khz": b.fast_khz, "tables": a.tables, "deadtime": a.deadtime, "step": a.step,
+        json.dump({"fast_khz": b.fast_khz, "tables": a.tables, "trims": b.read("trims", 8), "deadtime": a.deadtime, "step": a.step,
                    "points": [points[int(c)] for c in codes]}, f)
     print("saved", a.out)
 
@@ -379,7 +390,7 @@ def main():
     ap.add_argument("--phase", type=int, default=80000, help="the phase the codes are counted from; waves: the phase")
     ap.add_argument("--deadtime", type=int, default=25600)
     ap.add_argument("--rounds", type=int, default=4)
-    ap.add_argument("--tap", type=int, default=40, help="slots: the tap all are launched by")
+    ap.add_argument("--taps", default="32,44,56,68,80,92", help="slots: the taps they are launched by")
     ap.add_argument("--tables")
     ap.add_argument("--show", action="store_true")
     a = ap.parse_args()

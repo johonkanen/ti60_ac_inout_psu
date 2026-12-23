@@ -6,7 +6,8 @@
                                                     fast clocks, against the still reference
     measure_inside.py noise [--samples N] [--n 20]  one setting again and again
     measure_inside.py compare DIR SCOPE_DIR [SCOPE_DIR ...]         with measure_phase_shift.py taps
-    measure_inside.py tables DIR [DIR ...] --out FILE.json          their mean's calibration tables (measure_phase_shift.py load)
+    measure_inside.py tables DIR [DIR ...] [--phase PHASE_DIR ... | --slots SCOPE_SLOTS_DIR ...] --out FILE.json
+                                                    their mean's calibration tables (measure_phase_shift.py load)
 
 All four outputs repeat a short pattern, each edge by the manual tap; the internal oscillator
 (10 MHz) samples. Delays in ps after each line's marker; a constant is in them, a line's own, the
@@ -157,6 +158,40 @@ def cmd_compare(a):
               f"difference {np.std(s - r):.1f}, of which the scope's noise {noise:.1f}")
 
 
+def phase_slot_errors(dirs, delays):
+    """{(output, edge): the 6 fast clocks' errors (ps, mean 0)} from measure_phase_shift.py phase runs:
+    what is left of the secondary's edges after the taps' own delays, by the fast clock they were
+    in. The primary's edges do not move in them: it gets the secondary's mean. As the modulator
+    runs, not as cmd_slots' pattern does: the errors depend on what the outputs are doing."""
+    quarter = q.PERIOD * 2048 // 4
+    left = {k: [[] for _ in range(6)] for k in KEYS if k[0] > 2}
+    for path in dirs:
+        s = json.load(open(os.path.join(path, "phase.json")))
+        if not s["tables"]:
+            sys.exit(f"{path}: not known by which tables")
+        tables, trims = json.load(open(s["tables"]))["tables"], s.get("trims", [0] * 8)
+        phase, dead = np.array([p["phase"] for p in s["points"]]), s["deadtime"]
+        at = {(3, "rise"): quarter + dead, (3, "fall"): 3 * quarter, (4, "rise"): 3 * quarter + dead, (4, "fall"): quarter}
+        for k in left:
+            period = q.PERIOD * 8000.0
+            err = np.array([p[f"{k[0]}_{k[1]}"]["ps"] for p in s["points"]]) - phase * q.UNIT_PS
+            err = (err - err[0] + period / 2) % period
+            six = (at[k] + phase + trims[KEYS.index(k)]) % 2048 * 6
+            slot, within = six // 2048, six % 2048
+            taps = np.array(tables[k[0] - 1][k[1]])
+            taps = np.tile(taps, 6) if len(taps) == 256 else taps
+            rest = err - (delays[k][taps[slot * 256 + within // 8]] - within / 2048 * q.FAST_PS)
+            for z in range(6):
+                left[k][z] += list((rest - rest.mean())[slot == z])
+    if any(len(v) < 8 for x in left.values() for v in x):
+        sys.exit("too few phases in some of the fast clocks: --codes=-41:41 goes through all")
+    out = {k: np.array([np.mean(v) for v in x]) for k, x in left.items()}
+    out = {k: v - v.mean() for k, v in out.items()}
+    for e in ("rise", "fall"):
+        out[(1, e)] = out[(2, e)] = (out[(3, e)] + out[(4, e)]) / 2
+    return out
+
+
 def cmd_tables(a):
     from tap_table import nearest_taps
     d = {}
@@ -164,18 +199,30 @@ def cmd_tables(a):
     for k in KEYS:
         m = np.mean([r[k].mean(axis=0) for r in runs], axis=0)
         d[k] = m - np.polyfit(np.arange(96), m, 1)[1]
-    starts = np.arange(max(v.min() for v in d.values()), min(v.max() for v in d.values()) - q.FAST_PS, 1.0)
-    start = float(min(starts, key=lambda s: sum((nearest_taps(v, s, q.FAST_PS)[1] ** 2).mean() for v in d.values())))
+    late = {k: np.zeros((6, 96)) for k in KEYS}           # how late each fast clock's edges are, ps
+    if a.slots:
+        # one error a fast clock: over the taps they differ by hardly more than the scope's noise
+        for k, (_, err, _) in q.slot_errors(a.slots).items():
+            late[k] += err.mean(axis=0)[:, None]
+    if a.phase:
+        for k, err in phase_slot_errors(a.phase, d).items():
+            print(f"output {k[0]} {k[1]}: fast clocks late by " + " ".join(f"{x:+5.1f}" for x in err) + " ps")
+            late[k] += err[:, None]
+    lines_in = {k: [d[k] + e for e in late[k]] for k in KEYS}     # the line as each fast clock sees it
+    every = [v for k in KEYS for v in lines_in[k]]
+    starts = np.arange(max(v.min() for v in every), min(v.max() for v in every) - q.FAST_PS, 1.0)
+    start = float(min(starts, key=lambda s: sum((nearest_taps(v, s, q.FAST_PS)[1] ** 2).mean() for v in every)))
     tables = []
     for o in range(1, 5):
         t = {}
         for e in ("rise", "fall"):
-            tap, err = nearest_taps(d[(o, e)], start, q.FAST_PS)
+            got = [nearest_taps(v, start, q.FAST_PS) for v in lines_in[(o, e)]]
+            tap, err = np.concatenate([g[0] for g in got]), np.concatenate([g[1] for g in got])
             t[e] = tap.tolist()
             print(f"output {o} {e}: taps {min(tap)} .. {max(tap)}, left {err.std():.1f} rms, {err.min():.0f} .. {err.max():.0f}")
         tables.append(t)
     with open(a.out, "w") as f:
-        json.dump({"clock_ps": q.FAST_PS, "start_ps": start, "from": a.dirs, "tables": tables}, f)
+        json.dump({"clock_ps": q.FAST_PS, "start_ps": start, "from": a.dirs, "slots": a.slots, "phase": a.phase, "tables": tables}, f)
     print("saved", a.out)
 
 
@@ -184,6 +231,8 @@ if __name__ == "__main__":
     ap.add_argument("command", choices=("taps", "slots", "noise", "compare", "tables"))
     ap.add_argument("dirs", nargs="*")
     ap.add_argument("--out")
+    ap.add_argument("--phase", nargs="+", help="tables: measure_phase_shift.py phase runs' directories, a table for each fast clock (or --slots)")
+    ap.add_argument("--slots", nargs="+", help="tables: measure_phase_shift.py slots' directories, a table for each fast clock")
     ap.add_argument("--samples", type=int, default=2_000_000)
     ap.add_argument("--sweeps", type=int, default=2)
     ap.add_argument("--n", type=int, default=20)
@@ -191,4 +240,6 @@ if __name__ == "__main__":
     ap.add_argument("--period", type=int, default=Inside.period, help="the pattern's, pwm clocks, 10 or more")
     a = ap.parse_args()
     Inside.period = a.period
+    if a.phase and a.slots:
+        ap.error("--phase or --slots, not both")
     globals()["cmd_" + a.command](a)

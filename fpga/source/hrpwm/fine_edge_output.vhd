@@ -15,9 +15,10 @@ library efxphysicallib;
 -- fast_clock is 6 x pwm_clock from the same PLL (750 and 125 MHz): the paths between them are timed.
 --
 -- An edge's position in its clock becomes one of the 6 fast clocks and a 1/256 of a fast clock,
--- which the output's table turns into a tap: 256 entries for rising edges and 256 for falling,
--- written on table_clock four at a time (word 0 .. 63 the rise's, 64 .. 127 the fall's, a byte an
--- entry). manual makes every edge take manual_tap, for measuring the line.
+-- which the output's tables turn into a tap: one of 256 entries for each of the 6 fast clocks, as
+-- these are not quite even, for rising edges and for falling. They are written on table_clock four
+-- entries at a time, a byte each: table_word is 512 for the falls + 64 x fast clock + 0 .. 63.
+-- A table for each fast clock takes no more memory blocks than one for all. manual makes every edge take manual_tap, for measuring the line.
 --
 -- The line is carry_inject_line's: a launch register to every carry cell, the chain their OR, the
 -- way out at its end the same for all. lead launches a pulse at the rise's tap and carries it; for
@@ -52,7 +53,7 @@ entity fine_edge_output is
         manual_tap  : in natural range 0 to g_taps - 1;
         table_clock : in std_logic;
         table_write : in std_logic;
-        table_word  : in unsigned(6 downto 0);
+        table_word  : in unsigned(9 downto 0);
         table_data  : in std_logic_vector(31 downto 0);
         output      : out std_logic;
         line_end    : out std_logic;                     -- the output, for fine_edge_meter
@@ -66,14 +67,14 @@ architecture rtl of fine_edge_output is
     subtype word is std_logic_vector(0 to ratio - 1);    -- a pwm clock's fast clocks, 0 the first
     subtype line_tap is natural range 0 to g_taps - 1;
 
-    type tap_table is array (0 to 63) of std_logic_vector(31 downto 0);
+    type tap_table is array (0 to 511) of std_logic_vector(31 downto 0);
     function default_table return tap_table is
         variable table : tap_table;
         variable tap   : natural;
     begin
-        for w in 0 to 63 loop
+        for w in tap_table'range loop
             for b in 0 to 3 loop
-                tap := ((4 * w + b) * g_taps_per_clock_256 + 2**15) / 2**16;
+                tap := ((4 * (w mod 64) + b) * g_taps_per_clock_256 + 2**15) / 2**16;
                 if tap > g_taps - 1 then tap := g_taps - 1; end if;
                 table(w)(8 * b + 7 downto 8 * b) := std_logic_vector(to_unsigned(tap, 8));
             end loop;
@@ -147,17 +148,17 @@ begin
     process(table_clock)
     begin
         if rising_edge(table_clock) then
-            if table_write = '1' and table_word(6) = '0' then
-                rise_table(to_integer(table_word(5 downto 0))) <= table_data;
+            if table_write = '1' and table_word(9) = '0' then
+                rise_table(to_integer(table_word(8 downto 0))) <= table_data;
             end if;
-            if table_write = '1' and table_word(6) = '1' then
-                fall_table(to_integer(table_word(5 downto 0))) <= table_data;
+            if table_write = '1' and table_word(9) = '1' then
+                fall_table(to_integer(table_word(8 downto 0))) <= table_data;
             end if;
         end if;
     end process;
 
     process(pwm_clock)
-        variable entry : natural range 0 to 63;
+        variable entry : natural range 0 to 511;
         variable later : unsigned(fine_bits downto 0);
         variable lead_now, hold_now : word;
     begin
@@ -216,10 +217,10 @@ begin
             -- 1: in sixths of a clock
             times_six <= resize(taken.position * to_unsigned(ratio, 3), fine_bits + 3);
             on_way(1) <= (taken.valid, taken.level, 0);
-            -- 2: the fast clock, and the table at the fraction of it
+            -- 2: the fast clock, and its table at the fraction of it
             on_way(2)      <= on_way(1);
             on_way(2).slot <= to_integer(times_six(fine_bits + 2 downto fine_bits)) mod 8;
-            entry     := to_integer(times_six(fine_bits - 1 downto fine_bits - 6));
+            entry     := to_integer(times_six(fine_bits + 2 downto fine_bits - 6));
             rise_word <= rise_table(entry);
             fall_word <= fall_table(entry);
             byte_2    <= times_six(fine_bits - 7 downto fine_bits - 8);

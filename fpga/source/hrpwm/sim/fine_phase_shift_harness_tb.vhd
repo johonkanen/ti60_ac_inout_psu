@@ -304,12 +304,12 @@ begin
 
             elsif run("tables_and_registers") then
                 -- output 2's falls all to tap 50, the rest as they were
-                bus_write(base + 32, 128 + 64);
-                for w in 0 to 63 loop
+                bus_write(base + 32, 1024 + 512);
+                for w in 0 to 511 loop
                     bus_write(base + 33, 16#32323232#);
                 end loop;
-                bus_read(base + 34, value); check_equal(value, 256 * 50, "sum");
-                bus_read(base + 32, value); check_equal(value, 256, "the next output's table");
+                bus_read(base + 34, value); check_equal(value, 2048 * 50, "sum");
+                bus_read(base + 32, value); check_equal(value, 2048, "the next output's table");
                 bus_write(base + 2, 10 * 2048);
                 settle;
                 near(high(1), (period / 2 - 10) * t_pwm, tolerance, "output 1");

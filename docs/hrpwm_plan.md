@@ -688,8 +688,28 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
   from the scope, or find the cause.
 - The pins' fixed offsets are within about 20 ps of the build before: trims survive a rebuild that
   keeps the lines.
-- **Next:** a correction for each of the six slots; the loading failures; the meter against
-  temperature; then the PSU's modulators.
+
+## A table for each of the six fast clocks (2026-12-23)
+
+- **Each output and edge has six tables**, one for each fast clock (slot) of the pwm clock, in the same
+  4 memory blocks an output as before (`fine_edge_output.vhd`; table word = output x 1024 + 512 for
+  falls + slot x 64 + word). No added latency, and no step backwards from an offset at a
+  slot's limit. Loading takes 34 s over the network. Old files with one table still load.
+- **The slots measured** (scope, still pattern, six taps, +-2.3 ps): the fifth 7..18 ps late on all outputs,
+  the second 10..17 ps early on rises only. It hardly depends on the tap.
+- **They depend on what the outputs do.** While modulating the fifth is 8..14 ps late, the second 4..12 early
+  on rises, and otherwise on falls than in the pattern. Tested on independent runs, the
+  modulator's own errors take what the taps leave from 8.5 to 6.2 ps rms, the pattern's to 7.6. So:
+  `measure_inside.py tables ... --phase` (phase runs with --codes=-41:41), not `--slots`.
+- **The gain is small:** fresh runs at other phases, the secondary's four edges, less the noise: 12.8 ps rms
+  with one table, 11.8 with six (`results/2026-12-23_slots_phase.png`; the pattern's: 13.4 and
+  12.2). Steps of 98 ps came out 48..146 ps, no better than without (59..149), noise of about
+  9 ps an edge included. The nearest of the uneven taps leaves 9..10 ps by itself: that is the limit now,
+  not the slots.
+- Calibrate again after a build: the taps moved by 5..9 ps rms (about 4.5 is the meter's noise).
+- The image, 05a89680, was rejected at its first load and accepted after a power cycle, the same file: one
+  more of the loading failures.
+- **Next:** the loading failures; the meter against temperature; then the PSU's modulators.
 
 ## Risks
 
