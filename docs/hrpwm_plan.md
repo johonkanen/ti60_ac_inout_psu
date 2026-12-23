@@ -707,8 +707,13 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
 - The settings are Efinix's defaults: DIV8, sampling on the falling edge, flash power down on.
 - Not tested: a power-up after hours off, an upload after hours of running. `power_up_log.py` and
   the board's /update tell a rejection (fell_back true) from an image that hangs.
-- Found on the way, not the cause as far as seen: the Ethernet pins and the HyperRAM's outputs have
-  no timing constraints (Efinity's suggestions are in outflow's .pt.sdc).
+- Found on the way: the Ethernet's, the SPI flash's and the HyperRAM's output pins had no timing constraints. **They have now**
+  (2026-12-23, `tsemac_soc.sdc`, the Interface Designer's values), and `build.sh` stops on a build that misses
+  its timing or whose pins need other values (`check_timing.py`). The images built before meet them too, timed
+  afterwards: b23ce128 with 0.032 ns of hold left (a HyperRAM data output), main's golden f0c4a2aa 0.089 ns, main's application
+  acda7109 0.251 ns. So the model gives no reason to blame these pins for the crash of 2026-12-23. A trial
+  build with them: 0.107 ns or more at the pins, the delay lines' steps all 21 ps; not loaded on the board.
+  Covered is core to pin register only, not the board's side (HyperRAM and PHY setup and hold).
 - The image that runs with the trims (3dde9b1b) was built with placement seed 3, the project has 2.
 
 ## The lines measured inside the FPGA (2026-12-23)
