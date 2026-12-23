@@ -686,7 +686,8 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
 - **The calibration is loaded at every start** (2026-12-23): `measure_phase_shift.py store`, `hrpwm_calibration.c`, in
   the guide. On the board: after an FPGA reload through golden all eight edges where they were, within 7.5 ps
   (3 captures at 10 settings); damaged files, another image's or build's and values out of range are refused, the
-  outputs running on. Not tried: a real power cycle, the FPGA not taking a file.
+  outputs running on. After a power cycle too: loaded by itself, every edge
+  within 10 ps of before. Not tried: the FPGA not taking a file.
 - **The first trims of this build were wrong for output 4 by about 0.4 ns: CH4's ground clip was off** when they were measured
   (21:35; the capture of 21:34 has it: peaks of -1.4 and 4.7 V, the other channels -0.6 and 4.0). A channel without its
   ground reads 0.4..0.6 ns late; later the same evening it was CH1's, and all other outputs seemed early. With all four on,
