@@ -223,4 +223,4 @@ against calibrated tables), `2026-12-23_phase_shift_waves.png` (the four gate si
 - Changes from period to period on the board: the scope folds equal periods. Simulation covers them.
 - Jitter of single edges: this scope cannot show it.
 - A real power stage.
-- On this board the FPGA now and then rejects an image at loading. It is not known to have to do with the PWM.
+- On this board the FPGA now and then rejected an image at loading. The cause was most likely the reload circuit, not the PWM: cfg_CONFIG was decoded from two state bits and could give a short false pulse, depending on the routing. Drive it straight from a register (`docs/hrpwm_plan.md`, "Images that do not load").

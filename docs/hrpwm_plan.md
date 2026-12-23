@@ -635,7 +635,7 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   and is in the trims between outputs. After 12 power cycles the same trims gave -33..+17 ps. Trims and tables are lost when the FPGA is loaded
   (`measure_phase_shift.py load FILE.json`).
 
-### Images that do not load (open, 2026-12-23)
+### Images that do not load (cause most likely found and fixed, 2026-12-23)
 
 The FPGA rejects an application image (cfg_ERROR), the board stays in the golden one until a power
 cycle. It is the loading, not the design: golden is back after 50..58 s, the design's own fallback
@@ -660,6 +660,35 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
   differently from the firmware's check, or a state that lasts until the power is off. After every rejection so
   far the image was uploaded again, which rewrites the flash and hides which. **At the next
   rejection do not upload:** power cycle, then reload what is there (reload_test.py's devmem command).
+- **The cause, most likely: a false pulse on cfg_CONFIG from the design that is left (2026-12-23,
+  evening).** remote_update.vhd decoded cfg_CONFIG, which starts the reload asynchronously, from its state:
+  `state[0] AND cfg_ENA`. From selecting (01) to enabling (10) both bits change, and where the falling one
+  comes later the AND gives a short pulse 2 us too early, just as cfg_ENA rises. How late it comes is the
+  routing's, so each build has its own (the timing model, slow and fast corner):
+
+  | running design | state[0] to cfg_CONFIG later than cfg_ENA | rejected when it is left |
+  |---|---|---|
+  | 3ebbceda | 255, 166 ps: a pulse | 5 of 11, one of them 3 plain reloads after an upload |
+  | 98a2239a | -21, -14 ps: none | 0 of 3 |
+  | 05a89680 | build not kept | 0 of about 260, with and without uploads |
+  | b23ce128, with the fix | no AND gate any more | 0 of 40 reloads |
+
+  It is not the upload (3ebbceda was rejected in a plain reload of itself), not the new image (with a
+  firmware that went through golden, golden itself was the load that failed: golden never marked the image
+  as tried) and not the 3.3 V. Going through golden is no cure; that change was taken out again.
+- **The fix:** cfg_ENA and cfg_CONFIG each from a register of its own. The build with it
+  (b23ce128) loaded 40 of 40 times. That does not prove the cause by itself, since good builds of the
+  old circuit reloaded as well; the pulse was not measured. Images built before this can still have it.
+- **Open: the golden image in the flash has the old circuit**, and it switches to the application at each
+  power-up; that may be the rejection of 2026-12-21. Its delays could not be read (built with an older
+  Efinity). Only JTAG writes it: build a new one from main once the fix is there.
+- **What was written is right:** after each of the rejections checked, a power
+  cycle and a reload of the flash as it was loaded the image.
+- **Not the 3.3 V:** in two recorded rejections the pins idle at a steady 3.3 V from the switch through the
+  tries. The 5 V supply gives 220 mA with golden or the application, 155 mA while no design runs.
+- **Another fault, seen once (17:53):** after a same-image upload nothing came back, golden neither, no
+  Ethernet link, and the idle pins fell from 3.3 to 2.5..2.7 V every 31 us until the power cycle. The
+  flash was right there too. Cause not known; the current was not read.
 - The settings are Efinix's defaults: DIV8, sampling on the falling edge, flash power down on.
 - Not tested: a power-up after hours off, an upload after hours of running. `power_up_log.py` and
   the board's /update tell a rejection (fell_back true) from an image that hangs.
