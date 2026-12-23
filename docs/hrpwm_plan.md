@@ -679,6 +679,8 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
 - **The fix:** cfg_ENA and cfg_CONFIG each from a register of its own. The build with it
   (b23ce128) loaded 40 of 40 times. That does not prove the cause by itself, since good builds of the
   old circuit reloaded as well; the pulse was not measured. Images built before this can still have it.
+- The build with the fix is calibrated: `results/2026-12-23_b23ce128_tables.json` and `_trims.json`, edges within
+  13 ps of where they were asked after the trims. They hold for this image only.
 - **Open: the golden image in the flash has the old circuit**, and it switches to the application at each
   power-up; that may be the rejection of 2026-12-21. Its delays could not be read (built with an older
   Efinity). Only JTAG writes it: build a new one from main once the fix is there.
