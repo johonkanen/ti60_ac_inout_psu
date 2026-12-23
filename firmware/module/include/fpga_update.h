@@ -3,8 +3,8 @@
  * Titanium's internal reconfiguration): no JTAG, which cannot be used safely while the power
  * supply runs.
  *
- * The flash holds a golden image at 0, which the FPGA loads at power-up and which is never
- * written here, an application image (fpga-application partition) and a state sector
+ * The flash holds a golden image at 0, which the FPGA loads at power-up and which an upload
+ * never writes (see below), an application image (fpga-application partition) and a state sector
  * (fpga-state) recording the application image: its size, CRC-32 and sequence, and words
  * cleared, without an erase, as it is tried and confirmed. Both images are the same design,
  * built as golden or application; the role register tells the software which one runs.
@@ -29,6 +29,16 @@
  * the combined flash image holds it. The state sector is cleared before the image is
  * erased, so an interrupted upload leaves the golden image running; after the image reads
  * back the new state is written and the FPGA reloads from it.
+ *
+ * A new golden image (images/golden_update.bin) goes the same way first: to the application
+ * partition, on trial. It is switched to once, tells itself from the golden image at 0 by the
+ * commit it was built from (so a trial of the same commit as the one at 0 proves nothing), and
+ * is confirmed as an application image is. It has no fallback timer: if it hangs, a power cycle
+ * brings the old one back. Only then fpga_update_install_golden() copies it over the golden
+ * image. At power-up the FPGA loads the first valid image from address 0 up (Efinix AN 033), so
+ * the start of the old one goes first and the start of the new one comes last: a power cut in
+ * between starts the tested copy. What is left are the moments the start itself changes, page
+ * by page. Afterwards an application image is uploaded as ever.
  */
 #ifndef FPGA_UPDATE_H
 #define FPGA_UPDATE_H
@@ -36,6 +46,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <zephyr/storage/flash_map.h>
 
 #define FPGA_UPDATE_MAGIC "TI60FPGA"
 
@@ -45,6 +56,13 @@ int fpga_update_write(const uint8_t *data, size_t len, const char **error);
 int fpga_update_finish(const char **error);
 uint32_t fpga_update_size(void);
 uint32_t fpga_update_crc(void);
+
+/*
+ * Copy the golden image on trial, confirmed and with this CRC-32, over the golden image. Without
+ * CONFIG_FW_UPDATE_FPGA_GOLDEN a rehearsal: the same to the start of this area, the golden image
+ * is not touched.
+ */
+int fpga_update_install_golden(uint32_t crc, const struct flash_area *rehearsal, const char **error);
 
 /* the FPGA fell back to the golden image: it takes no other image before a power cycle */
 bool fpga_update_fell_back(void);

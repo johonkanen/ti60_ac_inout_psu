@@ -50,14 +50,19 @@ web pages from the browser, the same as `update.sh` and `upload_web.sh` without 
 a script.
 
 On the PSU board the FPGA updates the same way (`module/include/fpga_update.h`): the flash
-holds a golden image at 0, which the FPGA loads at power-up and which only JTAG writes, and
+holds a golden image at 0, which the FPGA loads at power-up, and
 an application image at 1 MB that the golden image switches to through the Titanium's
 internal reconfiguration. ti60_ac_psu's `tsemac_soc/build.sh golden`, `build.sh` and
 `build.sh images` make both and `images/application_update.bin`, which the Update page
 installs. A new image is tried once and confirms itself after 10 s; one that fails its CRC
 makes the FPGA fall back to the golden image (in about a minute), one that hangs is left
 after the next power cycle, and either way the board stays reachable for another upload.
-After a fallback the FPGA loads no other image before a power cycle. `flash.sh` writes
+After a fallback the FPGA loads no other image before a power cycle. A new golden
+image (`images/golden_update.bin`, from a commit without changes) goes the same way: it runs
+on trial in the application image's place, and once it has worked the Update page can copy it
+over the golden one. That last step needs `CONFIG_FW_UPDATE_FPGA_GOLDEN=y`; without it the
+copy is only rehearsed, in the standby firmware slot. Leave it off until a board has been seen
+starting without an image at address 0, with JTAG at hand. `flash.sh` writes
 `images/flash.hex`, once, with the power supply off.
 
 During any FPGA reconfiguration, at power-up included, the FPGA's pins are released with

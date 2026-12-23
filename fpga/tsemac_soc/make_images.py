@@ -13,8 +13,14 @@ images/golden.hex and images/application.hex (build.sh golden, build.sh):
 
 The update header, little endian: "TI60FPGA", header size (64), role (1, application),
 flash address, payload size, payload CRC-32, then the device and project, NUL padded.
-The board takes only this, never a golden image or a bare bitstream."""
+  images/golden_update.bin         the golden image the same way (role 0, its commit in the header's
+                                   word at 56), made only when it was built without uncommitted
+                                   changes: the board runs it on trial from the application
+                                   partition before it may replace the one at 0 (fpga_update.h).
+
+The board takes only these, never a bare bitstream."""
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -32,6 +38,25 @@ images = os.path.join(here, 'images')
 def hex_bytes(path):
     with open(path) as f:
         return bytes(int(x, 16) for x in f.read().split())
+
+
+def update_file(name, role, payload, build=0):
+    header = struct.pack('<8sIIIII', b'TI60FPGA', HEADER_SIZE, role, APPLICATION_ADDRESS,
+                         len(payload), zlib.crc32(payload))
+    header += b'Ti60F225 tsemac_soc'.ljust(56 - len(header), b'\0')
+    header += struct.pack('<II', build, 0)
+    path = os.path.join(images, name)
+    with open(path, 'wb') as f:
+        f.write(header + payload)
+    print(f'{path}: {len(payload)} bytes, CRC-32 {zlib.crc32(payload):08x}')
+
+
+def golden_build():
+    """the commit the golden image was built from (build.sh's role package), 0 with changes"""
+    with open(os.path.join(here, 'image_role_pkg_golden.vhd')) as f:
+        text = f.read()
+    commit = int(re.search(r'image_git_hash *: natural := 16#([0-9a-fA-F]+)#', text).group(1), 16)
+    return 0 if re.search(r'image_git_dirty *: natural := 1', text) else commit
 
 
 def main():
@@ -57,9 +82,7 @@ def main():
     if not payload.startswith(b'Version: '):
         sys.exit('no bitstream at the application address of the combined image')
 
-    header = struct.pack('<8sIIIII', b'TI60FPGA', HEADER_SIZE, 1, APPLICATION_ADDRESS,
-                         len(payload), zlib.crc32(payload))
-    header += b'Ti60F225 tsemac_soc'.ljust(HEADER_SIZE - len(header), b'\0')
+    golden_payload = flash[:golden_size]
     # the state record of fpga_update.c: magic, version, size, CRC-32, sequence, header CRC,
     # two reserved words; the tried, confirmed and failed words stay all ones
     record = struct.pack('<IIIII', 0x53475046, 1, len(payload), zlib.crc32(payload), 1)
@@ -69,11 +92,16 @@ def main():
     with open(combined, 'w', newline='\n') as f:
         f.write(''.join(f'{b:02X}\n' for b in flash))
 
-    update = os.path.join(images, 'application_update.bin')
-    with open(update, 'wb') as f:
-        f.write(header + payload)
     print(f'{combined}: golden {golden_size} bytes at 0, application at 0x{APPLICATION_ADDRESS:x}')
-    print(f'{update}: {len(payload)} bytes, CRC-32 {zlib.crc32(payload):08x}')
+    update_file('application_update.bin', 1, payload)
+    build = golden_build()
+    if build and golden_size <= APPLICATION_MAX:
+        update_file('golden_update.bin', 0, golden_payload, build)
+    else:
+        stale = os.path.join(images, 'golden_update.bin')
+        if os.path.exists(stale):
+            os.remove(stale)
+        print('no golden_update.bin: ' + ('it is too large' if build else 'built with uncommitted changes'))
 
 
 if __name__ == '__main__':

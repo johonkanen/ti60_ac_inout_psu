@@ -101,8 +101,9 @@
 
 				/*
 				 * FPGA images (fpga_update.h), compressed bitstreams of about
-				 * 800 KB: the golden one loaded at power-up, written only over
-				 * JTAG, the application one it switches to, and the state of that.
+				 * 800 KB: the golden one loaded at power-up, written over JTAG
+				 * or by fpga_update_install_golden(), the application one it switches
+				 * to, and the state of that.
 				 */
 				fpga_golden_partition: partition@0 {
 					label = "fpga-golden";
