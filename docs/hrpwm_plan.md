@@ -654,6 +654,13 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
 - 12 power-ups in a row, off for seconds each time (`power_up_log.py`,
   `results/2026-12-23_power_ups.txt`): 12 good loads. The rejection at a power-up came after a
   night off.
+- **It is not one misread (2026-12-23):** Efinix's AN 010: the FPGA tries a new image 6 times, up to 41 s,
+  before it goes back to golden, and golden did come back after 50..58 s. So all six tries fail, while
+  the same file, uploaded again after a power cycle, loads. Either the flash holds something the FPGA reads
+  differently from the firmware's check, or a state that lasts until the power is off. After every rejection so
+  far the image was uploaded again, which rewrites the flash and hides which. **At the next
+  rejection do not upload:** power cycle, then reload what is there (reload_test.py's devmem command).
+- The settings are Efinix's defaults: DIV8, sampling on the falling edge, flash power down on.
 - Not tested: a power-up after hours off, an upload after hours of running. `power_up_log.py` and
   the board's /update tell a rejection (fell_back true) from an image that hangs.
 - Found on the way, not the cause as far as seen: the Ethernet pins and the HyperRAM's outputs have
@@ -709,6 +716,9 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
 - Calibrate again after a build: the taps moved by 5..9 ps rms (about 4.5 is the meter's noise).
 - The image, 05a89680, was rejected at its first load and accepted after a power cycle, the same file: one
   more of the loading failures.
+- **One table a line and edge is the default** (the user, 2026-12-23): `calibrate_phase_shift.sh` measures the
+  taps inside the FPGA, makes and loads single tables and trims (4 minutes; `results/2026-12-23_single_*`,
+  edges within 19 ps). The guide for other projects is `hrpwm_results.md`.
 - **Next:** the loading failures; the meter against temperature; then the PSU's modulators.
 
 ## Risks

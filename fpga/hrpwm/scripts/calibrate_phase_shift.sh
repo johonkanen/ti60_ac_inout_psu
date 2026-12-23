@@ -1,15 +1,16 @@
 #!/bin/bash
-# Calibrates the phase shift modulator's four delay lines on the board and measures the phase with
-# and without the tables, about 35 minutes:
-#   calibrate_phase_shift.sh RESULTS_PREFIX        e.g. fpga/hrpwm/results/2026-12-23_ps
+# Calibrates the phase shift modulator's four delay lines after a new build, about 4 minutes:
+#   calibrate_phase_shift.sh RESULTS_PREFIX        e.g. fpga/hrpwm/results/2026-12-23_cal
+# The taps are measured inside the FPGA with three patterns, one table an edge is made for all six
+# fast clocks and loaded; then the scope finds the trims. A table for each fast clock (tables --phase)
+# gained 1 ps of 13 and holds only for what the outputs were doing: not done here.
 # Every step has a time limit: a scope whose USB link into WSL has frozen hangs for ever.
 set -eo pipefail
 R=${1:?results prefix}; S=$(dirname "$(readlink -f "$0")")
-PY="timeout -s KILL 1000 $HOME/waveforms_setup_for_claude/venv/bin/python -I $S/measure_phase_shift.py"
+PY="timeout -s KILL 300 $HOME/waveforms_setup_for_claude/venv/bin/python -I $S"
 step() { echo "$(date +%T) $*"; }
-for p in 1 2; do step "taps $p"; $PY taps --out ${R}_taps$p; done
-$PY tables ${R}_taps1 ${R}_taps2 --out ${R}_tables.json
-# without first: the image starts with even tables, and loading is for good
-for p in 1 2; do step "phase, even tables $p"; $PY phase --out ${R}_phase_even$p; done
-for p in 1 2; do step "phase, calibrated $p"; $PY phase --tables ${R}_tables.json --out ${R}_phase_cal$p; done
+for p in 10 12 13; do step "taps, period $p"; $PY/measure_inside.py taps --period $p --out ${R}_inside_p$p; done
+$PY/measure_inside.py tables ${R}_inside_p10 ${R}_inside_p12 ${R}_inside_p13 --out ${R}_tables.json
+step "load"; $PY/measure_phase_shift.py load ${R}_tables.json
+step "trims"; $PY/measure_phase_shift.py trims --out ${R}_trims.json
 step finished
