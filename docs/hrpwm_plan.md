@@ -680,7 +680,11 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
   (b23ce128) loaded 40 of 40 times. That does not prove the cause by itself, since good builds of the
   old circuit reloaded as well; the pulse was not measured. Images built before this can still have it.
 - The build with the fix is calibrated: `results/2026-12-23_b23ce128_tables.json` and `_trims.json`, edges within
-  13 ps of where they were asked after the trims. They hold for this image only.
+  13 ps of where they were asked after the trims, as means over many phases and dead times. At one setting
+  each edge keeps its taps' own error: loaded again after a reload, at the default dead time and five phases
+  near 90 degrees, single edges were up to 55 ps off against output 1's rise. They hold for this image only.
+- main has the fix too (038050c). Its application image, built with Efinity 2026.2 (acda7109), loaded at its
+  first upload and 30 of 30 reloads.
 - **Open: the golden image in the flash has the old circuit**, and it switches to the application at each
   power-up; that may be the rejection of 2026-12-21. Its delays could not be read (built with an older
   Efinity). Only JTAG writes it: build a new one from main once the fix is there.
