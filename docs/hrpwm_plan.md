@@ -632,7 +632,7 @@ The how-to is the user-level skill `efinity-hand-placement` (~/.claude/skills); 
   0..2460 ps came down to -32..+12 ps, +-10 ps of noise; dead times within 32 ps
   (`results/2026-12-23_ps_trims.json`). The primary's falls never move, each is made by one tap,
   so they keep that tap's error. The scope's skew from channel to channel has not been measured
-  and is in the trims between outputs. Trims and tables are lost when the FPGA is loaded
+  and is in the trims between outputs. After 12 power cycles the same trims gave -33..+17 ps. Trims and tables are lost when the FPGA is loaded
   (`measure_phase_shift.py load FILE.json`).
 
 ### Images that do not load (open, 2026-12-23)
@@ -651,7 +651,11 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
 - Ruled out: the size (1 023 664 bytes loaded), many retries behind good loads (loading takes under
   a second; the 5..24 s until the board answers are the network's start). The configuration clock
   is at its slowest already (DIV8).
-- Not tested: many power-ups in a row; an upload after the board has run for hours.
+- 12 power-ups in a row, off for seconds each time (`power_up_log.py`,
+  `results/2026-12-23_power_ups.txt`): 12 good loads. The rejection at a power-up came after a
+  night off.
+- Not tested: a power-up after hours off, an upload after hours of running. `power_up_log.py` and
+  the board's /update tell a rejection (fell_back true) from an image that hangs.
 - Found on the way, not the cause as far as seen: the Ethernet pins and the HyperRAM's outputs have
   no timing constraints (Efinity's suggestions are in outflow's .pt.sdc).
 - The image that runs with the trims (3dde9b1b) was built with placement seed 3, the project has 2.

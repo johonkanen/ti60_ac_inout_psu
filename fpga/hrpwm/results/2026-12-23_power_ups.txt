@@ -1,0 +1,26 @@
+13:15:58 logging
+13:15:59 start 1: application  image 3dde9b1b seq 125 tried True confirmed False failed False, timer 103
+13:16:10    then application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 0
+13:16:16 no answer
+13:16:35 start 2: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 105
+13:16:45 no answer
+13:17:09 start 3: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 100
+13:17:14 no answer
+13:17:38 start 4: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 98
+13:17:42 no answer
+13:17:50 start 5: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 115
+13:17:58 no answer
+13:18:06 start 6: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 116
+13:18:18 no answer
+13:18:32 start 7: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 108
+13:18:37 no answer
+13:18:47 start 8: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 112
+13:18:52 no answer
+13:19:10 start 9: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 104
+13:19:15 no answer
+13:19:25 start 10: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 112
+13:19:33 no answer
+13:19:41 start 11: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 116
+13:19:54 no answer
+13:20:06 start 12: application  image 3dde9b1b seq 125 tried True confirmed True failed False, timer 113
+12 starts seen, 0 rejected
