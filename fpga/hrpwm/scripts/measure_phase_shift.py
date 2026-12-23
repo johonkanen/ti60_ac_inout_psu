@@ -337,6 +337,21 @@ def offsets(b, scope, a, points):
     return {k: (float(np.mean(v)), float(np.std(v, ddof=1) / np.sqrt(len(v)))) for k, v in d.items()}
 
 
+OVERSHOOT_V = 1.0
+
+
+def loose_grounds(waves):
+    """The channels whose signal overshoots like a probe with its ground clip off: 1.25 V and more
+    beyond the levels (2026-12-23), 0.4 to 0.7 V with it on. It also reads 0.4 to 0.6 ns late, which
+    the trims would take for the output's."""
+    out = []
+    for ch, v in waves.items():
+        low, high = np.percentile(v, [25, 75])
+        if max(low - np.min(v), np.max(v) - high) > OVERSHOOT_V:
+            out.append(ch)
+    return out
+
+
 def cmd_trims(b, a):
     """Measures the fixed offsets with the trims the board has, corrects the trims so that all edges
     line up with the latest one, and measures again at other phases and dead times. Run it twice
@@ -347,6 +362,9 @@ def cmd_trims(b, a):
     scope = m.Scope(samples=a.samples)
     try:
         b.set(period=PERIOD, mode=RUN)
+        loose = loose_grounds(scope.capture())
+        if loose:
+            sys.exit(f"channel {', '.join(map(str, loose))} overshoots: is the probe's ground clip on? No trims from this")
         old = b.read("trims", 8)
         before = offsets(b, scope, a, pick())
         trims = [t - before[k][0] / UNIT_PS for k, t in zip(TRIM_ORDER, old)]

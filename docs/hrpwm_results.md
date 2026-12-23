@@ -139,7 +139,8 @@ Needed after every build, and each line needs its own table: another place on th
    a simple ratio with 10 MHz.
 2. **One table for each output and edge** from the nearest taps, all with the same start on the line.
 3. **Trims**, with a scope: each pin's fixed delay, taken out by `rise_trim` and `fall_trim`. The scope's skew between channels
-   goes into them, so measure that first if absolute alignment matters.
+   goes into them, so measure that first if absolute alignment matters. A probe with its ground clip off reads 0.4..0.6 ns late; the
+   script refuses a channel that overshoots like one.
 
 `calibrate_phase_shift.sh PREFIX` does all three in about 4 minutes and stores the result. **The outputs switch at 9.6..12.5 MHz in step 1: never with a
 power stage connected.** 

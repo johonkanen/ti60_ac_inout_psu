@@ -687,10 +687,11 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
   the guide. On the board: after an FPGA reload through golden all eight edges where they were, within 7.5 ps
   (3 captures at 10 settings); damaged files, another image's or build's and values out of range are refused, the
   outputs running on. Not tried: a real power cycle, the FPGA not taking a file.
-- **To find out: outputs 2, 3 and 4 are 525, 565 and 950 ps early against output 1 since that calibration** (21:35, then
-  within 13 ps; measured 23:35, still right in a check after a reload in between), rises and falls alike, with the trims and without. The trims themselves move each edge
-  by what they should (to 16 ps, but output 1's fall 44). A whole output against another looks like the probes or the scope's
-  channels; to check with two probes on one pin. No new trims before that.
+- **The first trims of this build were wrong for output 4 by about 0.4 ns: CH4's ground clip was off** when they were measured
+  (21:35; the capture of 21:34 has it: peaks of -1.4 and 4.7 V, the other channels -0.6 and 4.0). A channel without its
+  ground reads 0.4..0.6 ns late; later the same evening it was CH1's, and all other outputs seemed early. With all four on,
+  new trims (`_trims.json` replaced, the old ones in git, 2dc3a50): all edges within 37 ps in two checks of 6 settings,
+  5..20 ps uncertain. `trims` now refuses a channel that overshoots by more than 1 V.
 - main has the fix too (038050c). Its application image, built with Efinity 2026.2 (acda7109), loaded at its
   first upload and 30 of 30 reloads.
 - **The golden image has the fix too** (2026-12-23): main's f0c4a2aa, written over the network in place of one of 9 October
