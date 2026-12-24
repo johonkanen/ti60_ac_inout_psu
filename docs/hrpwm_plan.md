@@ -693,6 +693,16 @@ timer takes 120 s, and the image had read back right from the flash. Two kinds:
   ground reads 0.4..0.6 ns late; later the same evening it was CH1's, and all other outputs seemed early. With all four on,
   new trims (`_trims.json` replaced, the old ones in git, 2dc3a50): all edges within 37 ps in two checks of 6 settings,
   5..20 ps uncertain. `trims` now refuses a channel that overshoots by more than 1 V.
+- **The alignment between outputs is known only to about 0.4 ns: the probes set the limit** (2026-12-24, x10 probes with clip
+  leads). The trims line the edges up as each output's own probe shows them (37 ps, repeatable while nothing is touched),
+  which is not the same as at the pins. Two probes on output 1 read the same edge 540 ps apart; with their cables
+  swapped at the scope -336 ps, so about 440 ps the probe and its ground, 100 ps the scope's channel; one ground clip moved
+  next to the other's: 70 ps. An output with a second probe on it also seemed 330..420 ps later.
+  One probe taken from output to output did not settle it: output 4 against output 3 came out +390/+370 ps (rise/fall)
+  with CH4's probe and -57/+14 ps with CH3's, after probes had been moved. No trims were made from this.
+  Not affected: the steps, an output's edge against itself at other settings. To do better: ground springs or
+  soldered coaxial leads, one probe a pin, nothing moved between a skew measurement and the trims. Worth it only if the
+  power stage needs it: compare with the gate drivers' own delay differences first.
 - main has the fix too (038050c). Its application image, built with Efinity 2026.2 (acda7109), loaded at its
   first upload and 30 of 30 reloads.
 - **The golden image has the fix too** (2026-12-23): main's f0c4a2aa, written over the network in place of one of 9 October
